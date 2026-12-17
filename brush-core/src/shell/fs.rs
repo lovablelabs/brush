@@ -28,7 +28,14 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 }
             }
             Err(e) => {
-                return Err(e.into());
+                // Name the directory as the caller gave it, so the message says what was missing.
+                let text = e.to_string();
+                let reason = text.split(" (os error ").next().unwrap_or(&text);
+                return Err(std::io::Error::new(
+                    e.kind(),
+                    format!("{}: {reason}", target_dir.as_ref().display()),
+                )
+                .into());
             }
         }
 

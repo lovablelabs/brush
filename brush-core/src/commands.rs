@@ -975,10 +975,9 @@ pub(crate) async fn invoke_shell_function(
                 match e.kind() {
                     error::ErrorKind::PolicyAborted(_) => return Err(e),
                     error::ErrorKind::PolicyDenied(_) => {
-                        let _ = std::io::Write::write_fmt(
-                            &mut context.params.stderr(context.shell),
-                            format_args!("error: {e}\n"),
-                        );
+                        let _ = context
+                            .shell
+                            .display_error(&mut context.params.stderr(context.shell), &e);
                         return Ok(ExecutionResult::new(126).into());
                     }
                     _ => return Err(e),

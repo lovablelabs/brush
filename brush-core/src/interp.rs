@@ -722,7 +722,10 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                             match e.kind() {
                                 error::ErrorKind::PolicyAborted(_) => return Err(e),
                                 error::ErrorKind::PolicyDenied(_) => {
-                                    writeln!(params.stderr(&pipeline_context.shell), "error: {e}")?;
+                                    pipeline_context.shell.display_error(
+                                        &mut params.stderr(&pipeline_context.shell),
+                                        &e,
+                                    )?;
                                     return Ok(ExecutionResult::new(126).into());
                                 }
                                 _ => return Err(e),
@@ -1304,11 +1307,15 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                         match e.kind() {
                             error::ErrorKind::PolicyAborted(_) => return Err(e),
                             error::ErrorKind::PolicyDenied(_) => {
-                                writeln!(params.stderr(&context.shell), "error: {e}")?;
+                                context
+                                    .shell
+                                    .display_error(&mut params.stderr(&context.shell), &e)?;
                                 return Ok(ExecutionResult::new(126).into());
                             }
                             _ => {
-                                writeln!(params.stderr(&context.shell), "error: {e}")?;
+                                context
+                                    .shell
+                                    .display_error(&mut params.stderr(&context.shell), &e)?;
                                 return Ok(ExecutionResult::general_error().into());
                             }
                         }
@@ -1879,8 +1886,9 @@ pub(crate) async fn setup_redirect(
                         return Err(error::ErrorKind::InvalidRedirection.into());
                     }
 
-                    let expanded_file_path: PathBuf =
-                        shell.absolute_path(Path::new(expanded_fields.remove(0).as_str()));
+                    // Opened by the path as written, so an error names what the script said.
+                    let written_file_path = PathBuf::from(expanded_fields.remove(0).as_str());
+                    let expanded_file_path: PathBuf = shell.absolute_path(&written_file_path);
 
                     let default_fd_if_unspecified = get_default_fd_for_redirect_kind(kind);
                     match kind {
@@ -1968,7 +1976,7 @@ pub(crate) async fn setup_redirect(
 
                     let opened_file = shell.open_redirect_file(
                         &options,
-                        &expanded_file_path,
+                        &written_file_path,
                         guard_mode,
                         fd_num,
                         params,
@@ -2179,8 +2187,6 @@ fn setup_redirect_output_and_error_to(
     file_path: &str,
     append: bool,
 ) -> Result<(), error::Error> {
-    let abs_file_path: PathBuf = shell.absolute_path(Path::new(file_path));
-
     let mut file_options = std::fs::File::options();
     file_options
         .create(true)
@@ -2202,7 +2208,7 @@ fn setup_redirect_output_and_error_to(
 
     let stdout_file = shell.open_redirect_file(
         &file_options,
-        &abs_file_path,
+        Path::new(file_path),
         guard_mode,
         OpenFiles::STDOUT_FD,
         params,
