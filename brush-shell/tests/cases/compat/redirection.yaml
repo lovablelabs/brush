@@ -172,7 +172,6 @@ cases:
       ( : $(echo hi >&3); ) 3>output.txt
 
   - name: "Expansions in a command don't see its redirections"
-    known_failure: true # TODO(expansion): redirections are set up as they're reached, so they apply to command substitutions in later words and in all assignments
     stdin: |
       f() { echo </dev/null "[$(cat)]"; }
       echo stdin-data | f
@@ -351,3 +350,39 @@ cases:
       fi
 
       $0 $args test.sh 3>output.txt
+
+  - name: "A failed redirection on a compound command fails only that command"
+    ignore_stderr: true
+    stdin: |
+      { echo group; } > /nonexistent-dir/out
+      echo "group: $?"
+      (echo subshell) > /nonexistent-dir/out
+      echo "subshell: $?"
+      for i in 1; do echo loop; done > /nonexistent-dir/out
+      echo "for: $?"
+      while read -r line; do echo "$line"; done < /nonexistent-dir/in
+      echo "while: $?"
+      if true; then echo yes; fi > /nonexistent-dir/out
+      echo "if: $?"
+      { echo group; } > /nonexistent-dir/out || echo "recovered"
+
+  - name: "A failed redirection on a compound command ends an errexit shell"
+    ignore_stderr: true
+    stdin: |
+      set -e
+      { echo group; } > /nonexistent-dir/out
+      echo "not reached"
+
+  - name: "Words and assignments expand before the command's redirections apply"
+    stdin: |
+      2>/dev/null echo "word$(echo from-word >&2)"
+      VAR=$(echo from-assignment >&2) true 2>/dev/null
+      VAR=$(echo from-lone-assignment >&2) 2>/dev/null
+      echo done 2>/dev/null >"$(echo from-target >&2; echo /dev/null)"
+
+  - name: "Process substitution: joined to a word is one argument"
+    stdin: |
+      count() { echo "$#"; }
+      count --file=<(:)
+      count --file= <(:)
+      echo --file=<(:) | sed 's/[0-9]*$/N/'

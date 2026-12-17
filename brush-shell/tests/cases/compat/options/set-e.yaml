@@ -161,7 +161,6 @@ cases:
       echo "after &&"
 
   - name: "Error on left side of && as the last command of a for loop"
-    known_failure: true # TODO(errexit): brush exits once the loop's status is the && list's
     stdin: |
       set -e
       for x in a; do false && true; done
@@ -1329,3 +1328,26 @@ cases:
       echo "before"
       if false; then echo hi; done
       echo "after"
+
+  - name: "set -e: a loop, conditional or group whose last list failed without errexit goes on"
+    stdin: |
+      set -e
+      for i in 1 2; do false && echo "not printed"; done
+      echo "for: $?"
+      { false && echo "not printed"; }
+      echo "group: $?"
+      if true; then false && echo "not printed"; fi
+      echo "if: $?"
+      case x in x) false && echo "not printed" ;; esac
+      echo "case: $?"
+      i=0
+      while [ "$i" -lt 1 ]; do i=1; [ -d /nonexistent-dir ] && echo "not printed"; done
+      echo "while: $?"
+
+  - name: "set -e: a subshell or function whose last list failed ends the shell"
+    stdin: |
+      set -e
+      f() { false && echo "not printed"; }
+      (false && echo "not printed") || echo "subshell failed"
+      f
+      echo "not reached"

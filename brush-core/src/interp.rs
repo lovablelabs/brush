@@ -228,7 +228,14 @@ impl Execute for ast::Program {
                 Err(err) => {
                     // Display the error and convert to an execution result.
                     let _ = shell.display_error(&mut params.stderr(shell), &err);
+                    // As in bash, a bad substitution ends an errexit shell, and a failed
+                    // arithmetic expansion does not.
+                    let ends_errexit_shell =
+                        matches!(err.kind(), error::ErrorKind::BadSubstitution(_));
                     result = err.into_result(shell);
+                    if ends_errexit_shell {
+                        shell.apply_errexit_if_enabled(&mut result);
+                    }
                 }
             }
 
@@ -263,10 +270,15 @@ impl Execute for ast::CompoundList {
             let run_async = matches!(sep, ast::SeparatorOperator::Async);
 
             if run_async {
-                let job = spawn_async_ao_list_in_task(ao_list, shell, params);
-                let job_formatted = job.to_pid_style_string();
+                let background_pid = spawn_async_ao_list_in_task(ao_list, shell, params);
+                // `$!` names the job's first process, so give the job a moment to start it.
+                background_pid.settled().await;
 
-                if shell.options().interactive && !shell.is_subshell() {
+                if shell.options().interactive
+                    && !shell.is_subshell()
+                    && let Some(job) = shell.jobs().current_job()
+                {
+                    let job_formatted = job.to_pid_style_string();
                     writeln!(params.stderr(shell), "{job_formatted}")?;
                 }
 
@@ -305,13 +317,17 @@ fn spawn_compound_in_subshell<SE: extensions::ShellExtensions>(
     })
 }
 
-fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
+fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
     ao_list: &ast::AndOrList,
-    shell: &'a mut Shell<SE>,
+    shell: &mut Shell<SE>,
     params: &ExecutionParameters,
-) -> &'a jobs::Job {
+) -> jobs::BackgroundPid {
+    let background_pid = jobs::BackgroundPid::default();
+
     // Clone the inputs.
     let mut cloned_shell = shell.clone();
+    cloned_shell.set_own_background_pid(background_pid.clone());
+    let task_background_pid = background_pid.clone();
     let mut cloned_params = params.clone();
     let cloned_ao_list = ao_list.clone();
 
@@ -328,14 +344,21 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
         let result = cloned_ao_list
             .execute(&mut cloned_shell, &cloned_params)
             .await;
+        task_background_pid.end();
         Ok(cloned_shell.end_subshell(result, || cloned_params.try_stderr(&cloned_shell)))
     });
 
-    shell.jobs_mut().add_as_current(jobs::Job::new(
-        [jobs::JobTask::Internal(join_handle)],
-        ao_list.to_string(),
-        jobs::JobState::Running,
-    ))
+    shell.jobs_mut().add_as_current(
+        jobs::Job::new(
+            [jobs::JobTask::Internal(join_handle)],
+            ao_list.to_string(),
+            jobs::JobState::Running,
+        )
+        .with_background_pid(background_pid.clone()),
+    );
+    shell.set_last_background_pid(background_pid.clone());
+
+    background_pid
 }
 
 #[async_trait::async_trait]
@@ -420,6 +443,22 @@ impl Execute for ast::Pipeline {
             params.suppress_errexit = true;
         }
 
+        // As in bash, a loop, a conditional or a brace group doesn't fail by its own status:
+        // the commands in it have each had errexit and the ERR trap applied already.
+        let is_grouping_only = matches!(
+            self.seq.as_slice(),
+            [ast::Command::Compound(
+                ast::CompoundCommand::BraceGroup(_)
+                    | ast::CompoundCommand::ForClause(_)
+                    | ast::CompoundCommand::ArithmeticForClause(_)
+                    | ast::CompoundCommand::CaseClause(_)
+                    | ast::CompoundCommand::IfClause(_)
+                    | ast::CompoundCommand::WhileClause(_)
+                    | ast::CompoundCommand::UntilClause(_),
+                _,
+            )]
+        );
+
         // Spawn all the processes required for the pipeline, connecting outputs/inputs with pipes
         // as needed.
         let spawn_results = spawn_pipeline_processes(self, shell, &params).await?;
@@ -452,7 +491,11 @@ impl Execute for ast::Pipeline {
         // hasn't failed; its status is the one it leaves with. Only a stage run in this
         // shell can leave it: a stage in a shell of its own ended as a subshell, so
         // `: | exit 3` comes back here as a plain failed status.
-        if !result.is_success() && result.is_normal_flow() && !params.suppress_errexit && !self.bang
+        if !result.is_success()
+            && result.is_normal_flow()
+            && !params.suppress_errexit
+            && !self.bang
+            && !is_grouping_only
         {
             if shell.traps().handles(crate::traps::TrapSignal::Err) {
                 let trap_result = shell
@@ -473,7 +516,7 @@ impl Execute for ast::Pipeline {
         }
 
         // Apply errexit if not suppressed (and not negated)
-        if !params.suppress_errexit && !self.bang {
+        if !params.suppress_errexit && !self.bang && !is_grouping_only {
             shell.apply_errexit_if_enabled(&mut result);
         }
 
@@ -728,7 +771,19 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                                     )?;
                                     return Ok(ExecutionResult::new(126).into());
                                 }
-                                _ => return Err(e),
+                                _ => {
+                                    pipeline_context.shell.display_error(
+                                        &mut params.stderr(&pipeline_context.shell),
+                                        &e,
+                                    )?;
+                                    let mut result = ExecutionResult::general_error();
+                                    if !params.suppress_errexit {
+                                        pipeline_context
+                                            .shell
+                                            .apply_errexit_if_enabled(&mut result);
+                                    }
+                                    return Ok(result.into());
+                                }
                             }
                         }
                     }
@@ -1295,6 +1350,12 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         let mut args: Vec<CommandArg> = vec![];
         let mut command_takes_assignments = false;
 
+        // Words and assignments expand with the files open before this command's redirects.
+        let expansion_params = params.clone();
+
+        // Where the last word ended in the source, to see a process substitution joined to it.
+        let mut last_word_end = None;
+
         // Capture the status change count before expansion, so we can detect
         // if expansion (e.g., command substitution) set an exit status.
         let status_change_count_before_expansion = context.shell.last_exit_status_change_count();
@@ -1333,6 +1394,16 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                         .open_files
                         .set_fd(installed_fd_num, substitution_file);
 
+                    // `--file=<(cmd)` is one word: the substitution's path ends the argument.
+                    let start = subshell_command.loc.start.byte_offset;
+                    if last_word_end.is_some_and(|end| end == start || end + 1 == start)
+                        && let Some(CommandArg::String(last_arg)) = args.last_mut()
+                    {
+                        last_arg.push_str(&std::format!("/dev/fd/{installed_fd_num}"));
+                        last_word_end = None;
+                        continue;
+                    }
+
                     args.push(CommandArg::String(std::format!(
                         "/dev/fd/{installed_fd_num}"
                     )));
@@ -1347,8 +1418,12 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                             // This looks like an assignment, and the command being invoked is a
                             // well-known builtin that takes arguments that need to function like
                             // assignments (but which are processed by the builtin).
-                            let expanded =
-                                expand_assignment(&mut context.shell, &params, assignment).await?;
+                            let expanded = expand_assignment(
+                                &mut context.shell,
+                                &expansion_params,
+                                assignment,
+                            )
+                            .await?;
                             args.push(CommandArg::Assignment(expanded));
                         } else {
                             // This *looks* like an assignment, but it's really a string we should
@@ -1356,7 +1431,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                             // argument.
                             let mut next_args = expansion::full_expand_and_split_word(
                                 &mut context.shell,
-                                &params,
+                                &expansion_params,
                                 word,
                             )
                             .await?
@@ -1368,9 +1443,13 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     }
                 }
                 CommandPrefixOrSuffixItem::Word(arg) => {
-                    let mut next_args =
-                        expansion::full_expand_and_split_word(&mut context.shell, &params, arg)
-                            .await?;
+                    last_word_end = arg.loc.as_ref().map(|loc| loc.end.byte_offset);
+                    let mut next_args = expansion::full_expand_and_split_word(
+                        &mut context.shell,
+                        &expansion_params,
+                        arg,
+                    )
+                    .await?;
 
                     if args.is_empty() {
                         if let Some(cmd_name) = next_args.first() {
@@ -1387,8 +1466,12 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                                 // N.B. Tokenizing first releases our borrow of the shell's aliases,
                                 // so we can take a mutable borrow of the shell to expand the words.
                                 let alias_words = tokenize_alias_body(&context.shell, alias_value);
-                                let mut alias_pieces =
-                                    expand_words(&mut context.shell, &params, alias_words).await?;
+                                let mut alias_pieces = expand_words(
+                                    &mut context.shell,
+                                    &expansion_params,
+                                    alias_words,
+                                )
+                                .await?;
 
                                 next_args.remove(0);
                                 alias_pieces.append(&mut next_args);
@@ -1446,7 +1529,16 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 process_group_id: context.process_group_id,
             };
 
-            match execute_command(context, params, cmd_name, &assignments, args).await {
+            match execute_command(
+                context,
+                params,
+                expansion_params,
+                cmd_name,
+                &assignments,
+                args,
+            )
+            .await
+            {
                 Ok(result) => Ok(result),
                 // In a shell of its own, as an expansion error in a prefix
                 // assignment is, an error ends the stage alone.
@@ -1468,7 +1560,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 apply_assignment(
                     assignment,
                     &mut context.shell,
-                    &params,
+                    &expansion_params,
                     false,
                     None,
                     EnvironmentScope::Global,
@@ -1500,6 +1592,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
 async fn execute_command(
     context: PipelineExecutionContext<'_, impl extensions::ShellExtensions>,
     params: ExecutionParameters,
+    assignment_params: ExecutionParameters,
     cmd_name: String,
     assignments: &[&ast::Assignment],
     args: Vec<CommandArg>,
@@ -1524,7 +1617,7 @@ async fn execute_command(
         apply_assignment(
             assignment,
             &mut shell,
-            &params,
+            &assignment_params,
             true,
             Some(EnvironmentScope::Command),
             EnvironmentScope::Command,
@@ -1535,11 +1628,12 @@ async fn execute_command(
     if shell.options().print_commands_and_arguments {
         shell
             .trace_command(
-                &params,
+                &assignment_params,
                 args.iter().map(|arg| arg.quote_for_tracing()).join(" "),
             )
             .await;
     }
+    drop(assignment_params);
 
     // Construct the command struct.
     let mut cmd = commands::SimpleCommand::new(shell, params, cmd_name, args);
@@ -2257,6 +2351,7 @@ fn setup_process_substitution(
     // TODO(execute): Don't execute synchronously!
     // Execute in a subshell.
     let mut subshell = shell.clone();
+    subshell.enter_substitution();
 
     // Set up execution parameters for the child execution.
     let mut child_params = params.clone();

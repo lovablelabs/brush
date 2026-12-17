@@ -1190,6 +1190,14 @@ peg::parser! {
             "$" parameter:unbraced_parameter() {
                 WordPiece::ParameterExpansion(ParameterExpr::Parameter { parameter, indirect: false })
             } /
+            // No form above matched the braces' content. As in bash, that's a bad substitution,
+            // which expanding the content as a (never valid) variable name reports.
+            "${" name:$((!['}'] [_])+) "}" {
+                WordPiece::ParameterExpansion(ParameterExpr::Parameter {
+                    parameter: Parameter::Named(name.to_owned()),
+                    indirect: false,
+                })
+            } /
             !expansion_opener() "$" !['\''] {
                 WordPiece::Text("$".to_owned())
             }

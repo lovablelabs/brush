@@ -283,6 +283,9 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             history: None,
             execution_guard: None,
             nested_eval_depth: 0,
+            substitution_depth: 0,
+            own_background_pid: None,
+            last_background_pid: None,
         }
     }
 }

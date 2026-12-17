@@ -169,6 +169,19 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// Current nesting depth inside `eval`/`source`/`trap`/`fc`.
     #[cfg_attr(feature = "serde", serde(skip))]
     nested_eval_depth: u32,
+
+    /// How many command and process substitutions this shell is nested in; `set -x`
+    /// repeats the first character of `PS4` once for each.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    substitution_depth: usize,
+
+    /// Set in the shell of a background job: where it records the processes it starts.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    own_background_pid: Option<jobs::BackgroundPid>,
+
+    /// The process ID of the last background job this shell started; the value of `$!`.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    last_background_pid: Option<jobs::BackgroundPid>,
 }
 
 impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
@@ -215,6 +228,9 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             history: self.history.clone(),
             execution_guard: self.execution_guard.clone(),
             nested_eval_depth: self.nested_eval_depth,
+            substitution_depth: self.substitution_depth,
+            own_background_pid: self.own_background_pid.clone(),
+            last_background_pid: self.last_background_pid.clone(),
             depth: self.depth + 1,
             command_number: self.command_number,
         }
@@ -638,6 +654,40 @@ impl<SE: extensions::ShellExtensions> ShellState for Shell<SE> {
 }
 
 impl<SE: extensions::ShellExtensions> Shell<SE> {
+    /// Marks this shell as the shell of a command or process substitution.
+    pub(crate) const fn enter_substitution(&mut self) {
+        self.substitution_depth += 1;
+    }
+
+    /// Returns how many command and process substitutions this shell is nested in.
+    pub(crate) const fn substitution_depth(&self) -> usize {
+        self.substitution_depth
+    }
+
+    /// Records a process this shell started, for the background job it runs, if any.
+    pub(crate) fn record_started_process(&self, pid: crate::sys::process::ProcessId) {
+        if let Some(background_pid) = &self.own_background_pid {
+            background_pid.record(pid);
+        }
+    }
+
+    /// Makes this shell the shell of a background job with the given process ID record.
+    pub(crate) fn set_own_background_pid(&mut self, pid: jobs::BackgroundPid) {
+        self.own_background_pid = Some(pid);
+    }
+
+    /// Sets the process ID record that `$!` reads.
+    pub(crate) fn set_last_background_pid(&mut self, pid: jobs::BackgroundPid) {
+        self.last_background_pid = Some(pid);
+    }
+
+    /// Returns the process ID of the last background job, if it has one.
+    pub fn last_background_pid(&self) -> Option<crate::sys::process::ProcessId> {
+        self.last_background_pid
+            .as_ref()
+            .and_then(jobs::BackgroundPid::get)
+    }
+
     /// Attaches an ashen execution guard and removes any reserved control FDs
     /// from the shell's open file table.
     pub fn set_execution_guard(&mut self, guard: Arc<dyn crate::guard::ExecutionGuard>) {

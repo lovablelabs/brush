@@ -848,6 +848,9 @@ pub(crate) fn execute_external_command(
                     request.kill_on_drop,
                 ) {
                     Ok(child) => {
+                        if let Some(pid) = child.pid() {
+                            context.shell.record_started_process(pid);
+                        }
                         if let Some(pgid) = child.pgid() {
                             guard.track_child_pgid(pgid);
                         }
@@ -909,7 +912,12 @@ pub(crate) fn execute_external_command(
     }
 
     match context.shell.process_launcher().spawn(request) {
-        Ok(child) => Ok(ExecutionSpawnResult::StartedProcess(child)),
+        Ok(child) => {
+            if let Some(pid) = child.pid() {
+                context.shell.record_started_process(pid);
+            }
+            Ok(ExecutionSpawnResult::StartedProcess(child))
+        }
         Err(spawn_err) => {
             if context.shell.options().interactive {
                 sys::terminal::move_self_to_foreground()?;
@@ -1028,6 +1036,7 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
 ) -> Result<String, error::Error> {
     // Instantiate a subshell to run the command in.
     let mut subshell = shell.clone();
+    subshell.enter_substitution();
 
     // Command substitutions don't inherit errexit by default. Only inherit it when
     // command_subst_inherits_errexit is enabled, otherwise disable errexit in the subshell.

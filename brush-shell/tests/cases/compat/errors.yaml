@@ -720,7 +720,6 @@ cases:
       echo "next line"
 
   - name: "A syntax error in a sourced file fails the source and goes on"
-    known_failure: true # TODO(errors): the syntax error ends the shell
     ignore_stderr: true
     test_files:
       - path: "bad.sh"
@@ -741,3 +740,61 @@ cases:
       . ./bad.sh
       echo "after: $?"
 
+  - name: "The lines of a sourced file before its syntax error run"
+    ignore_stderr: true
+    test_files:
+      - path: "bad.sh"
+        contents: |
+          echo "first line"
+          echo )
+    stdin: |
+      . ./bad.sh
+      echo "after: $?"
+
+  - name: "A syntax error in eval fails the eval and goes on"
+    ignore_stderr: true
+    stdin: |
+      eval 'echo before
+      echo "unterminated'
+      echo "after: $?"
+
+  - name: "The commands before a syntax error in a command string run"
+    ignore_stderr: true
+    args:
+      - "-c"
+      - |
+        echo "line one"
+        if true; then
+          echo "line three"
+        fi
+        echo "unterminated
+
+  - name: "An exit before a syntax error in a command string ends the shell first"
+    args:
+      - "-c"
+      - |
+        echo "line one"
+        exit 7
+        echo "unterminated
+
+  - name: "A line joined to a syntax error by a backslash does not run"
+    ignore_stderr: true
+    args:
+      - "-c"
+      - |
+        echo "line one"
+        echo "line two" \
+        )
+
+  - name: "A bad substitution fails the rest of its line"
+    ignore_stderr: true
+    stdin: |
+      echo "price ${item.cost}"; echo "same line"
+      echo "after: $?"
+
+  - name: "A bad substitution ends an errexit shell"
+    ignore_stderr: true
+    stdin: |
+      set -e
+      echo "price ${item.cost}"
+      echo "not reached"

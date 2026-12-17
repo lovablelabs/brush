@@ -44,7 +44,6 @@ cases:
       echo "second done, status: $?"
 
   - name: "Background job failure with wait"
-    known_failure: true # TODO(jobs): wait should return job's exit status
     stdin: |
       { sleep 0.01; exit 3; } &
       pid=$!
@@ -89,7 +88,6 @@ cases:
       echo "wait -n: $?"
 
   - name: "kill and wait take a job's $!"
-    known_failure: true # TODO(signals): a job's shell code isn't a process to wait for or signal
     stdin: |
       sleep 5 &
       kill $!
@@ -100,7 +98,6 @@ cases:
       echo "status: $?"
 
   - name: "wait for a process that isn't the shell's child"
-    known_failure: true # TODO(signals): a job's shell code isn't a process to wait for or signal
     ignore_stderr: true
     stdin: |
       wait 12345
@@ -152,7 +149,6 @@ cases:
 
   # The program notes each signal in a file; it's told to finish once it has noted one.
   - name: "a job's program gets a signal sent to its $! once, and the job goes on"
-    known_failure: true # TODO(signals): a job's shell code isn't a process to wait for or signal
     stdin: |
       sh -c 'trap "echo got >> got.txt" USR1; echo ready > ready; until [ -e go ]; do sleep 0.05; done' &
       while [ ! -s ready ]; do sleep 0.05; done

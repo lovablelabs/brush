@@ -16,6 +16,7 @@ use crate::env;
 use crate::error;
 use crate::escape;
 use crate::extensions;
+use crate::jobs;
 use crate::patterns;
 use crate::prompt;
 use crate::shell::Shell;
@@ -1529,6 +1530,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     .await?;
                 let error_message = error_message.as_ref().map_or("", |v| v.as_str());
 
+                let unset_only = matches!(test_type, brush_parser::word::ParameterTestType::Unset);
                 match (test_type, expanded_parameter.classify()) {
                     (_, ParameterState::NonZeroLength)
                     | (
@@ -1536,9 +1538,19 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                         ParameterState::DefinedEmptyString,
                     ) => Ok(expanded_parameter),
                     _ => {
-                        let result = self.expand_own_word_to_str(error_message, context).await?;
+                        let message = self.expand_own_word_to_str(error_message, context).await?;
+                        let message = match (message.as_str(), unset_only) {
+                            ("", false) => "parameter null or not set",
+                            ("", true) => "parameter not set",
+                            (message, _) => message,
+                        };
+                        let parameter = parameter.to_string();
+                        let name = parameter
+                            .trim_start_matches(['$', '{'])
+                            .trim_end_matches('}');
                         let err: error::Error =
-                            error::ErrorKind::CheckedExpansionError(result).into();
+                            error::ErrorKind::CheckedExpansionError(format!("{name}: {message}"))
+                                .into();
 
                         // Expansion errors are fatal per POSIX spec
                         Err(err.into_fatal())
@@ -2317,12 +2329,13 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 Expansion::from(sys::process::id().to_string())
             }
             brush_parser::word::SpecialParameter::LastBackgroundProcessId => {
-                if let Some(job) = self.shell.jobs().current_job()
-                    && let Some(pid) = job.representative_pid()
-                {
-                    return Expansion::from(pid.to_string());
-                }
-                Expansion::from(String::new())
+                let pid = self.shell.last_background_pid().or_else(|| {
+                    self.shell
+                        .jobs()
+                        .current_job()
+                        .and_then(jobs::Job::representative_pid)
+                });
+                Expansion::from(pid.map_or_else(String::new, |pid| pid.to_string()))
             }
             brush_parser::word::SpecialParameter::ShellName => Expansion::from(
                 self.shell

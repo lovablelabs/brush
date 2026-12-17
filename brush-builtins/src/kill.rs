@@ -119,7 +119,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
         }
 
         let Some(pid_or_job_spec) = pid_or_job_spec else {
-            writeln!(context.stderr(), "{}: invalid usage", context.command_name)?;
+            writeln!(
+                context.stderr(),
+                "{0}: usage: {0} [-s sigspec | -n signum | -sigspec] pid | jobspec ... or {0} -l [sigspec]",
+                context.command_name
+            )?;
             return Ok(ExecutionExitCode::InvalidUsage.into());
         };
 

@@ -37,7 +37,16 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
             return error::unimp("wait -f");
         }
         if self.wait_for_first_or_next {
-            return error::unimp("wait -n");
+            if !self.ids.is_empty() {
+                return error::unimp("wait -n with process IDs or job specs");
+            }
+            // With no job left to wait for, bash returns 127.
+            return Ok(context
+                .shell
+                .jobs_mut()
+                .wait_any()
+                .await?
+                .map_or_else(|| ExecutionResult::new(127), |r| r.exit_code.into()));
         }
         if self.variable_to_receive_id.is_some() {
             return error::unimp("wait -p");
@@ -63,9 +72,29 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
 
                         result = ExecutionExitCode::GeneralError.into();
                     }
+                } else if let Ok(pid) = id.parse::<i32>() {
+                    let jobs = context.shell.jobs_mut();
+                    if let Some(job) = jobs.job_with_pid(pid) {
+                        result = job.wait().await?.exit_code.into();
+                    } else if let Some(exit_code) = jobs.finished_exit_code(pid) {
+                        result = exit_code.into();
+                    } else {
+                        writeln!(
+                            context.stderr(),
+                            "{}: pid {pid} is not a child of this shell",
+                            context.command_name
+                        )?;
+
+                        result = ExecutionResult::new(127);
+                    }
                 } else {
-                    // It's a process ID.
-                    return error::unimp("wait with process IDs");
+                    writeln!(
+                        context.stderr(),
+                        "{}: `{id}': not a pid or valid job spec",
+                        context.command_name
+                    )?;
+
+                    result = ExecutionExitCode::GeneralError.into();
                 }
             }
         } else {

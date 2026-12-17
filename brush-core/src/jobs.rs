@@ -3,9 +3,13 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fmt::Display;
+use std::sync::Arc;
+use std::time::Duration;
 
 use futures::FutureExt;
+use tokio::sync::watch;
 
+use crate::ExecutionExitCode;
 use crate::ExecutionResult;
 use crate::error;
 use crate::processes;
@@ -16,11 +20,75 @@ use crate::traps;
 
 pub(crate) type JobResult = (Job, Result<ExecutionResult, error::Error>);
 
+/// How long starting a background job waits for the job's first process.
+const BACKGROUND_PID_WAIT: Duration = Duration::from_millis(200);
+
+/// How often `wait -n` looks for a finished job.
+const WAIT_ANY_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum BackgroundPidState {
+    #[default]
+    Pending,
+    Started(sys::process::ProcessId),
+    EndedWithoutProcess,
+}
+
+/// The process ID that stands for a background job: that of the first external process the
+/// job's shell starts.
+///
+/// A background job runs as a task of this process, so it has no process ID of its own.
+#[derive(Clone, Default)]
+pub struct BackgroundPid(Arc<watch::Sender<BackgroundPidState>>);
+
+impl BackgroundPid {
+    /// Records a process the job started; only the first one counts.
+    pub(crate) fn record(&self, pid: sys::process::ProcessId) {
+        self.settle(BackgroundPidState::Started(pid));
+    }
+
+    /// Records that the job ended; it has no process ID if it started no process.
+    pub(crate) fn end(&self) {
+        self.settle(BackgroundPidState::EndedWithoutProcess);
+    }
+
+    fn settle(&self, state: BackgroundPidState) {
+        self.0.send_if_modified(|current| {
+            let pending = *current == BackgroundPidState::Pending;
+            if pending {
+                *current = state;
+            }
+            pending
+        });
+    }
+
+    /// Returns the job's process ID, if it has started a process.
+    pub fn get(&self) -> Option<sys::process::ProcessId> {
+        match *self.0.borrow() {
+            BackgroundPidState::Started(pid) => Some(pid),
+            BackgroundPidState::Pending | BackgroundPidState::EndedWithoutProcess => None,
+        }
+    }
+
+    /// Waits a short time for the job to start its first process or to end.
+    pub(crate) async fn settled(&self) {
+        let mut state = self.0.subscribe();
+        let _ = tokio::time::timeout(
+            BACKGROUND_PID_WAIT,
+            state.wait_for(|s| *s != BackgroundPidState::Pending),
+        )
+        .await;
+    }
+}
+
 /// Manages the jobs that are currently managed by the shell.
 #[derive(Default)]
 pub struct JobManager {
     /// The jobs that are currently managed by the shell.
     pub jobs: Vec<Job>,
+
+    /// The exit codes of removed jobs, by the process ID that stood for each.
+    finished: Vec<(sys::process::ProcessId, ExecutionExitCode)>,
 }
 
 /// Represents a task that is part of a job.
@@ -159,6 +227,52 @@ impl JobManager {
         }
     }
 
+    /// Returns the job that the given process ID stands for, if there is one.
+    pub fn job_with_pid(&mut self, pid: sys::process::ProcessId) -> Option<&mut Job> {
+        self.jobs
+            .iter_mut()
+            .find(|job| job.representative_pid() == Some(pid))
+    }
+
+    /// Returns the exit code of a removed job that the given process ID stood for.
+    pub fn finished_exit_code(&self, pid: sys::process::ProcessId) -> Option<ExecutionExitCode> {
+        self.finished
+            .iter()
+            .rev()
+            .find_map(|(finished_pid, code)| (*finished_pid == pid).then_some(*code))
+    }
+
+    fn remove_finished(&mut self, index: usize, exit_code: ExecutionExitCode) -> Job {
+        let job = self.jobs.remove(index);
+        if let Some(pid) = job.representative_pid() {
+            self.finished.push((pid, exit_code));
+        }
+        job
+    }
+
+    /// Waits for any one managed job to complete and returns its result, or `None` when there
+    /// is no job left to wait for.
+    pub async fn wait_any(&mut self) -> Result<Option<ExecutionResult>, error::Error> {
+        loop {
+            if self.jobs.iter().all(|job| job.tasks.is_empty()) {
+                return Ok(None);
+            }
+
+            for i in 0..self.jobs.len() {
+                if self.jobs[i].tasks.is_empty() {
+                    continue;
+                }
+                if let Some(result) = self.jobs[i].poll_done()? {
+                    let result = result?;
+                    self.remove_finished(i, result.exit_code);
+                    return Ok(Some(result));
+                }
+            }
+
+            tokio::time::sleep(WAIT_ANY_POLL_INTERVAL).await;
+        }
+    }
+
     /// Waits for all managed jobs to complete.
     pub async fn wait_all(&mut self) -> Result<Vec<Job>, error::Error> {
         for job in &mut self.jobs {
@@ -177,7 +291,10 @@ impl JobManager {
         let mut i = 0;
         while i != self.jobs.len() {
             if let Some(result) = self.jobs[i].poll_done()? {
-                let job = self.jobs.remove(i);
+                let exit_code = result
+                    .as_ref()
+                    .map_or(ExecutionExitCode::GeneralError, |r| r.exit_code);
+                let job = self.remove_finished(i, exit_code);
                 results.push((job, result));
             } else if matches!(self.jobs[i].state, JobState::Done) {
                 // TODO(jobs): This is a workaround to remove jobs that are done but for which we
@@ -197,7 +314,8 @@ impl JobManager {
         let mut i = 0;
         while i != self.jobs.len() {
             if self.jobs[i].tasks.is_empty() {
-                completed_jobs.push(self.jobs.remove(i));
+                let exit_code = self.jobs[i].completed.unwrap_or_default();
+                completed_jobs.push(self.remove_finished(i, exit_code));
             } else {
                 i += 1;
             }
@@ -268,6 +386,12 @@ pub struct Job {
 
     /// The current operational state of the job.
     pub state: JobState,
+
+    /// The process ID that stands for the job when it runs as a task.
+    background_pid: Option<BackgroundPid>,
+
+    /// The exit code of the job, once a wait for it has completed.
+    completed: Option<ExecutionExitCode>,
 }
 
 impl Display for Job {
@@ -298,7 +422,15 @@ impl Job {
             annotation: JobAnnotation::None,
             command_line,
             state,
+            background_pid: None,
+            completed: None,
         }
+    }
+
+    /// Sets the process ID that stands for the job.
+    pub(crate) fn with_background_pid(mut self, pid: BackgroundPid) -> Self {
+        self.background_pid = Some(pid);
+        self
     }
 
     /// Returns a pid-style string for the job.
@@ -364,6 +496,10 @@ impl Job {
 
     /// Waits for the job to complete.
     pub async fn wait(&mut self) -> Result<ExecutionResult, error::Error> {
+        if let Some(completed) = self.completed {
+            return Ok(completed.into());
+        }
+
         let mut result = ExecutionResult::success();
 
         while let Some(task) = self.tasks.back_mut() {
@@ -380,6 +516,7 @@ impl Job {
         }
 
         self.state = JobState::Done;
+        self.completed = Some(result.exit_code);
 
         Ok(result)
     }
@@ -475,7 +612,7 @@ impl Job {
                 JobTask::Internal(_) => (),
             }
         }
-        None
+        self.background_pid.as_ref().and_then(BackgroundPid::get)
     }
 
     /// Tries to retrieve the process group ID (PGID) of the job: that of its own process group,

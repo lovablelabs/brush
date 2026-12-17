@@ -1,11 +1,15 @@
 //! Execution support for shell.
 
+use std::io::Read as _;
 use std::path::Path;
 
 use crate::{
     ExecutionControlFlow, ExecutionParameters, ExecutionResult, ProcessGroupPolicy, SourceInfo,
     arithmetic::Evaluatable as _, callstack, error, interp::Execute as _, openfiles,
 };
+
+/// The most line prefixes of a script that are parsed to find the commands before a syntax error.
+const MAX_PREFIX_PARSE_ATTEMPTS: usize = 256;
 
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// Returns the default execution parameters for this shell.
@@ -91,6 +95,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             source_info,
             args,
             Ok(program),
+            None,
             params,
         )
         .await
@@ -129,14 +134,78 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         let source_info = crate::SourceInfo::from(path.to_owned());
-        let parse_result = self.parse(opened_file);
+        let mut script = Vec::new();
+        let mut opened_file = opened_file;
+        opened_file
+            .read_to_end(&mut script)
+            .map_err(|e| error::ErrorKind::FailedSourcingFile(path.to_owned(), e))?;
+        let parse_result = self.parse(script.as_slice());
+        let before_error = match (&parse_result, std::str::from_utf8(&script)) {
+            (Err(_), Ok(script)) => self.parse_commands_before_syntax_error(script),
+            _ => None,
+        };
 
         self.enter_nested_eval();
         let res = self
-            .run_in_script_frame(call_type, &source_info, args, parse_result, params)
+            .run_in_script_frame(
+                call_type,
+                &source_info,
+                args,
+                parse_result,
+                before_error,
+                params,
+            )
             .await;
         self.exit_nested_eval();
         res
+    }
+
+    /// Returns the complete commands on the lines before a script's syntax error.
+    ///
+    /// Bash reads a script one command at a time, so it runs these commands before it
+    /// reports the error.
+    fn parse_commands_before_syntax_error(
+        &self,
+        script: &str,
+    ) -> Option<brush_parser::ast::Program> {
+        let options = self.parser_options();
+        script
+            .match_indices('\n')
+            .rev()
+            .map(|(line_end, _)| &script[..=line_end])
+            .filter(|prefix| prefix.len() < script.len() && !ends_with_line_continuation(prefix))
+            .take(MAX_PREFIX_PARSE_ATTEMPTS)
+            .find_map(|prefix| {
+                super::parsing::create_parser(prefix.as_bytes(), &options)
+                    .parse_program()
+                    .ok()
+            })
+            .filter(|program| !program.complete_commands.is_empty())
+    }
+
+    /// Runs a script that may have failed to parse: first the commands before the syntax
+    /// error, if any, and then the script, or the report of its error.
+    async fn run_parsed_script<P: std::borrow::Borrow<brush_parser::ast::Program>>(
+        &mut self,
+        parse_result: Result<P, brush_parser::ParseError>,
+        before_error: Option<brush_parser::ast::Program>,
+        source_info: &crate::SourceInfo,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        if parse_result.is_err()
+            && let Some(before_error) = before_error
+        {
+            let result = self
+                .run_parsed_result(Ok(before_error), source_info, params)
+                .await?;
+            // The script ended before the shell read the line with the error.
+            if !result.is_normal_flow() {
+                return Ok(result);
+            }
+        }
+
+        self.run_parsed_result(parse_result, source_info, params)
+            .await
     }
 
     /// Runs a script's program in a new call frame for the script, as every way of running
@@ -161,11 +230,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         source_info: &crate::SourceInfo,
         args: I,
         parse_result: Result<P, brush_parser::ParseError>,
+        before_error: Option<brush_parser::ast::Program>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
         let mut result = self
             .enter_script(call_type, source_info, args.map(Into::into))
-            .run_parsed_result(parse_result, source_info, params)
+            .run_parsed_script(parse_result, before_error, source_info, params)
             .await?;
 
         // A `return` that ended the script has been used up at the script's boundary. All
@@ -193,8 +263,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         source_info: &crate::SourceInfo,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        let parse_result = self.parse_string(command);
-        self.run_parsed_result(parse_result, source_info, params)
+        let command: String = command.into();
+        let parse_result = self.parse_string(command.as_str());
+        let before_error = parse_result
+            .is_err()
+            .then(|| self.parse_commands_before_syntax_error(&command))
+            .flatten();
+        self.run_parsed_script(parse_result, before_error, source_info, params)
             .await
     }
 
@@ -270,14 +345,24 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         source_info: &crate::SourceInfo,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        // If parsing succeeded, run the program. If there's a parse error, it's fatal (per spec).
+        // If parsing succeeded, run the program. As in bash, a parse error ends the shell;
+        // outside POSIX mode, one in `eval`, a sourced script or a trap handler only fails
+        // that command.
         let result = match parse_result {
             Ok(prog) => prog.borrow().execute(self, params).await,
-            Err(parse_err) => Err(error::Error::from(error::ErrorKind::ParseError(
-                parse_err,
-                source_info.clone(),
-            ))
-            .into_fatal()),
+            Err(parse_err) => {
+                let err = error::Error::from(error::ErrorKind::ParseError(
+                    parse_err,
+                    source_info.clone(),
+                ));
+                Err(
+                    if self.nested_eval_depth() > 0 && !self.options.posix_mode {
+                        err
+                    } else {
+                        err.into_fatal()
+                    },
+                )
+            }
         };
 
         // Report any errors.
@@ -315,4 +400,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ) -> Result<i64, error::Error> {
         Ok(expr.eval(self)?)
     }
+}
+
+/// Returns whether a script prefix ends in a backslash-newline, which joins its last line to
+/// the line after it.
+fn ends_with_line_continuation(prefix: &str) -> bool {
+    let line = prefix.strip_suffix('\n').unwrap_or(prefix);
+    let backslashes = line.len() - line.trim_end_matches('\\').len();
+    backslashes % 2 == 1
 }

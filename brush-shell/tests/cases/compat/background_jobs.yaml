@@ -98,7 +98,6 @@ cases:
       echo "status: $?"
 
   - name: "$! names the last background job's process"
-    known_failure: true # TODO(jobs): a background job isn't tied to its processes, so `$!` is empty
     stdin: |
       sleep 0.1 &
       if [ -n "$!" ] && kill -0 "$!"; then echo "running"; fi
@@ -143,7 +142,6 @@ cases:
       echo "x=$x"
 
   - name: "A program can signal a job by its $!"
-    known_failure: true # Deliberate (docs/reference/signals.md, "Known differences"): a job's $! is an ID of the shell's own, which no process has
     ignore_stderr: true
     stdin: |
       sleep 0.3 &
@@ -181,3 +179,41 @@ cases:
       wait
       echo "after exit: $?"
 
+  - name: "wait with the process ID of a background command"
+    stdin: |
+      sh -c 'exit 3' &
+      first=$!
+      sh -c 'exit 4' &
+      second=$!
+      [[ $first =~ ^[0-9]+$ ]] && echo "numeric"
+      wait "$second"
+      echo "second: $?"
+      wait "$first"
+      echo "first: $?"
+
+  - name: "kill and wait with the process ID of a background command"
+    stdin: |
+      sleep 30 &
+      pid=$!
+      kill -0 "$pid" && echo "running"
+      kill "$pid"
+      wait "$pid"
+      echo "status: $?"
+
+  - name: "wait with a process ID that is not a job"
+    ignore_stderr: true
+    stdin: |
+      wait 999999
+      echo "unknown: $?"
+      wait ""
+      echo "empty: $?"
+
+  - name: "wait -n takes the status of the first job to end"
+    stdin: |
+      sleep 2 &
+      sh -c 'exit 7' &
+      wait -n
+      echo "first: $?"
+      wait
+      wait -n
+      echo "none left: $?"
