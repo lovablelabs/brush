@@ -655,8 +655,19 @@ impl<SE: extensions::ShellExtensions> ShellState for Shell<SE> {
 
 impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Marks this shell as the shell of a command or process substitution.
-    pub(crate) const fn enter_substitution(&mut self) {
+    ///
+    /// A process it starts is not the process of the background job it may be part of.
+    pub(crate) fn enter_substitution(&mut self) {
         self.substitution_depth += 1;
+        self.own_background_pid = None;
+    }
+
+    /// Waits for every background job to start its first process or to end.
+    ///
+    /// Call it before the shell exits: a job runs as a task of this process, so a job that
+    /// has not yet started the program it is for would never start it.
+    pub async fn wait_for_background_jobs_to_start(&self) {
+        self.jobs.wait_for_jobs_to_start().await;
     }
 
     /// Returns how many command and process substitutions this shell is nested in.

@@ -24,6 +24,9 @@ pub(crate) type JobResult = (Job, Result<ExecutionResult, error::Error>);
 /// How long starting a background job waits for the job's first process.
 const BACKGROUND_PID_WAIT: Duration = Duration::from_millis(200);
 
+/// How long the end of a script waits for a background job to start its first process.
+const BACKGROUND_START_WAIT: Duration = Duration::from_secs(10);
+
 /// How often `wait -n` looks for a finished job.
 const WAIT_ANY_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -44,24 +47,44 @@ static NEXT_UNUSED_PID: AtomicI32 = AtomicI32::new(0x40_0001);
 ///
 /// A background job runs as a task of this process, so it has no process ID of its own.
 #[derive(Clone, Default)]
-pub struct BackgroundPid(Arc<watch::Sender<BackgroundPidState>>);
+pub struct BackgroundPid {
+    state: Arc<watch::Sender<BackgroundPidState>>,
+    /// Whether the job has started its first process, or ended.
+    started: Arc<watch::Sender<bool>>,
+}
 
 impl BackgroundPid {
     /// Records a process the job started; only the first one counts.
     pub(crate) fn record(&self, pid: sys::process::ProcessId) {
         self.settle(BackgroundPidState::Started(pid));
+        self.started.send_replace(true);
     }
 
-    /// Records that the job ended, or took too long to start a process.
+    /// Records that the job ended.
     pub(crate) fn end(&self) {
-        if *self.0.borrow() == BackgroundPidState::Pending {
+        self.settle_unused();
+        self.started.send_replace(true);
+    }
+
+    /// Gives a job that has no process ID yet a number that no process has.
+    fn settle_unused(&self) {
+        if *self.state.borrow() == BackgroundPidState::Pending {
             let unused = NEXT_UNUSED_PID.fetch_add(1, Ordering::Relaxed);
             self.settle(BackgroundPidState::Unused(unused));
         }
     }
 
+    /// Waits for the job to start its first process or to end, but not for long.
+    ///
+    /// A job runs as a task of this process, so it must have started the program it is for
+    /// before the shell exits.
+    pub(crate) async fn started(&self) {
+        let mut started = self.started.subscribe();
+        let _ = tokio::time::timeout(BACKGROUND_START_WAIT, started.wait_for(|s| *s)).await;
+    }
+
     fn settle(&self, state: BackgroundPidState) {
-        self.0.send_if_modified(|current| {
+        self.state.send_if_modified(|current| {
             let pending = *current == BackgroundPidState::Pending;
             if pending {
                 *current = state;
@@ -72,7 +95,7 @@ impl BackgroundPid {
 
     /// Returns the job's process ID, once it is known.
     pub fn get(&self) -> Option<sys::process::ProcessId> {
-        match *self.0.borrow() {
+        match *self.state.borrow() {
             BackgroundPidState::Started(pid) | BackgroundPidState::Unused(pid) => Some(pid),
             BackgroundPidState::Pending => None,
         }
@@ -81,13 +104,13 @@ impl BackgroundPid {
     /// Waits a short time for the job to start its first process or to end, and then gives
     /// the job its process ID.
     pub(crate) async fn settled(&self) {
-        let mut state = self.0.subscribe();
+        let mut state = self.state.subscribe();
         let _ = tokio::time::timeout(
             BACKGROUND_PID_WAIT,
             state.wait_for(|s| *s != BackgroundPidState::Pending),
         )
         .await;
-        self.end();
+        self.settle_unused();
     }
 }
 
@@ -233,6 +256,15 @@ impl JobManager {
             _ => {
                 tracing::warn!(target: trace_categories::UNIMPLEMENTED, "unimplemented: job spec naming command: '{job_spec}'");
                 None
+            }
+        }
+    }
+
+    /// Waits for every background job to start its first process or to end.
+    pub async fn wait_for_jobs_to_start(&self) {
+        for job in &self.jobs {
+            if let Some(background_pid) = &job.background_pid {
+                background_pid.started().await;
             }
         }
     }

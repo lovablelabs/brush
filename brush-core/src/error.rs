@@ -512,8 +512,9 @@ impl Error {
     ) -> results::ExecutionResult {
         let next_control_flow = self.to_control_flow(shell);
         // As in bash 5.3, a `-c` command string that a failed `${parameter:?word}` or an unset
-        // variable under `set -u` ends exits with status 127.
+        // variable under `set -u` ends exits with status 127, unless errexit is on.
         let ends_command_string = shell.options().command_string_mode
+            && !shell.options().exit_on_nonzero_command_exit
             && !shell.is_subshell()
             && matches!(
                 self.kind(),

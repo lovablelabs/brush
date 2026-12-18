@@ -323,6 +323,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let params = self.default_exec_params();
         let source_info = SourceInfo::from("-c");
         let mut result = self.run_string(command, &source_info, &params).await?;
+        self.wait_for_background_jobs_to_start().await;
 
         self.end_command_string_mode()?;
 
