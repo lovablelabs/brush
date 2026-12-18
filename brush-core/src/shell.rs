@@ -198,6 +198,16 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     #[cfg_attr(feature = "serde", serde(skip))]
     own_background_pid: Option<jobs::BackgroundPid>,
 
+    /// Whether this is the shell of that background job, and not a subshell inside it: the
+    /// job's signals are for this shell's traps.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    owns_background_job: bool,
+
+    /// Whether that background job is one `( ... )` command, whose subshell is the job's
+    /// shell in bash.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    background_job_is_subshell: bool,
+
     /// The process ID of the last background job this shell started; the value of `$!`.
     #[cfg_attr(feature = "serde", serde(skip))]
     last_background_pid: Option<jobs::BackgroundPid>,
@@ -264,6 +274,8 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             start_order: self.start_order.clone(),
             substitution_depth: self.substitution_depth,
             own_background_pid: self.own_background_pid.clone(),
+            owns_background_job: false,
+            background_job_is_subshell: false,
             last_background_pid: self.last_background_pid.clone(),
             output_substitutions: self.output_substitutions.clone(),
             input_substitutions: self.input_substitutions.clone(),
@@ -774,6 +786,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     pub(crate) fn enter_substitution(&mut self) {
         self.substitution_depth += 1;
         self.own_background_pid = None;
+        self.owns_background_job = false;
     }
 
     /// Waits for every background job to start its first process or to end.
@@ -921,13 +934,57 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Makes this shell part of the given background job, as a shell that the job's shell
     /// runs in its place is: a signal sent to the job reaches the processes this shell
     /// starts, and ends this shell before its next command.
-    pub fn join_background_job(&mut self, job: jobs::BackgroundPid) {
+    ///
+    /// `is_shell` tells whether this shell goes on as a shell, and does not just run one
+    /// program in its own place. In a job that was one program, this shell is then the
+    /// job's shell: the job's signals are for its traps.
+    pub fn join_background_job(&mut self, job: jobs::BackgroundPid, is_shell: bool) {
+        self.traps.ignore_from_entry(job.ignored_signals());
+        self.owns_background_job = !job.is_shell();
+        if is_shell && self.owns_background_job {
+            job.mark_as_shell();
+        }
         self.own_background_pid = Some(job);
+        self.sync_background_job_traps();
+    }
+
+    /// Returns the background job this shell is the shell of: the job's signals are for
+    /// this shell's traps.
+    pub fn owned_background_job(&self) -> Option<&jobs::BackgroundPid> {
+        self.own_background_pid
+            .as_ref()
+            .filter(|_| self.owns_background_job)
+    }
+
+    /// Tells the background job this shell is the shell of which signals the shell traps.
+    pub fn sync_background_job_traps(&self) {
+        if let Some(job) = self.owned_background_job() {
+            job.set_trapped(self.traps.own_signal_dispositions());
+        }
+    }
+
+    /// Records that the background job this shell is the shell of is one `( ... )` command.
+    pub(crate) const fn set_background_job_is_subshell(&mut self) {
+        self.background_job_is_subshell = true;
+    }
+
+    /// Makes `subshell` the shell of the background job this shell is the shell of, if the
+    /// job is the `( ... )` command that the subshell runs.
+    pub(crate) fn hand_background_job_to_subshell(&self, subshell: &mut Self) {
+        if self.owns_background_job && self.background_job_is_subshell {
+            subshell.owns_background_job = true;
+            subshell.sync_background_job_traps();
+        }
     }
 
     /// Makes this shell the shell of a background job with the given process ID record.
     pub(crate) fn set_own_background_pid(&mut self, pid: jobs::BackgroundPid) {
         self.own_background_pid = Some(pid);
+        self.owns_background_job = true;
+        if !self.options.enable_job_control {
+            self.traps.ignore_interrupts_as_job();
+        }
+        self.sync_background_job_traps();
     }
 
     /// Sets the process ID record that `$!` reads.

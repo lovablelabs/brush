@@ -172,6 +172,36 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         Ok(Some(ended))
     }
 
+    /// Returns whether a signal that this shell traps was sent to the background job it is
+    /// the shell of, and its handler has yet to run.
+    pub(crate) fn has_caught_job_signal(&self) -> bool {
+        self.owned_background_job()
+            .is_some_and(crate::jobs::BackgroundPid::has_caught)
+    }
+
+    /// Runs the handlers of the trapped signals that were sent to the background job this
+    /// shell is the shell of. Returns the result of a handler that exits the shell.
+    pub async fn run_caught_job_traps(
+        &mut self,
+        params: &ExecutionParameters,
+    ) -> Result<Option<ExecutionResult>, error::Error> {
+        while let Some(number) = self
+            .owned_background_job()
+            .and_then(crate::jobs::BackgroundPid::take_caught)
+        {
+            let Ok(signal) = TrapSignal::try_from(number) else {
+                continue;
+            };
+            let result = self.invoke_trap_handler(signal, params).await?;
+            if result.is_exit() {
+                // The handler's `exit` is what the shell ends with, not the status before it.
+                self.set_last_exit_status(u8::from(result.exit_code));
+                return Ok(Some(result));
+            }
+        }
+        Ok(None)
+    }
+
     /// Runs the `RETURN` trap when a function returns, if the function set one.
     pub(crate) async fn run_return_trap(&mut self, params: &ExecutionParameters) {
         if self.is_policy_aborted()

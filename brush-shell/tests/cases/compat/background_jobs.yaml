@@ -252,3 +252,109 @@ cases:
       kill %1
       wait %1
       echo "status: $?"
+
+  # bash signals the job's subshell alone, and the subshell runs its trap after the
+  # command it is running.
+  - name: "A job's shell runs its trap after the command it is running"
+    stdin: |
+      { trap 'echo caught; exit 7' TERM; sleep 0.6; echo never; } &
+      sleep 0.2
+      kill %1
+      wait %1
+      echo "status: $?"
+
+  - name: "A trapped signal ends the wait in a job's shell"
+    stdin: |
+      { trap 'echo caught' TERM; sleep 0.6 & wait; echo "wait: $?"; } &
+      sleep 0.2
+      kill %1
+      wait %1
+      echo "status: $?"
+
+  - name: "A job's shell that ignores a signal goes on"
+    stdin: |
+      { trap '' TERM; sleep 0.6; echo after; } &
+      sleep 0.2
+      kill %1
+      wait %1
+      echo "status: $?"
+
+  - name: "A job's shell does not run the trap of the shell it came from"
+    stdin: |
+      trap 'echo parent' TERM
+      { sleep 0.6; echo never; } &
+      sleep 0.2
+      kill %1
+      wait %1
+      echo "status: $?"
+
+  - name: "A job's shell runs its trap for each signal"
+    stdin: |
+      { trap 'echo usr1' USR1; while :; do sleep 0.1; done; } &
+      sleep 0.3
+      kill -USR1 %1
+      sleep 0.4
+      kill %1
+      wait %1
+      echo "status: $?"
+
+  # Without job control, bash's background jobs ignore SIGINT and SIGQUIT.
+  - name: "A background job ignores SIGINT and SIGQUIT"
+    stdin: |
+      sleep 0.5 &
+      sleep 0.2
+      kill -INT %1
+      kill -QUIT %1
+      wait %1
+      echo "status: $?"
+
+  - name: "A job's shell ignores SIGINT"
+    stdin: |
+      { sleep 0.5; echo after; } &
+      sleep 0.2
+      kill -INT %1
+      wait %1
+      echo "status: $?"
+
+  - name: "A program in a background job starts with SIGINT ignored"
+    stdin: |
+      sh -c 'trap "echo int" INT; sleep 0.5; echo done' &
+      sleep 0.2
+      kill -INT %1
+      wait %1
+      echo "status: $?"
+
+  - name: "A job's subshell can trap SIGINT"
+    stdin: |
+      (trap 'echo int' INT; sleep 0.5; echo after) &
+      sleep 0.2
+      kill -INT %1
+      wait %1
+      echo "status: $?"
+
+  - name: "Removing the SIGINT trap in a job leaves the signal ignored"
+    stdin: |
+      (trap - INT; sleep 0.5; echo after) &
+      sleep 0.2
+      kill -INT %1
+      wait %1
+      echo "status: $?"
+
+  - name: "A signal the shell ignores is ignored by the programs it starts"
+    stdin: |
+      trap '' TERM USR1
+      sleep 0.5 &
+      sleep 0.2
+      kill $!
+      kill -USR1 $!
+      wait $!
+      echo "status: $?"
+
+  - name: "A job's subshell can take a signal again that the shell ignores"
+    stdin: |
+      trap '' TERM
+      (trap - TERM; sleep 2; echo never) &
+      sleep 0.2
+      kill %1
+      wait %1
+      echo "status: $?"

@@ -57,7 +57,9 @@ pub fn spawn_precomposed_command(
     mut open_files: OpenFiles,
     process_group: ProcessGroup,
     kill_on_drop: bool,
+    ignored_signals: Vec<i32>,
 ) -> std::io::Result<ChildProcess> {
+    cmd.ignore_signals(ignored_signals);
     cmd.stdin(take_stdio(&mut open_files, OpenFiles::STDIN_FD)?);
     cmd.stdout(take_stdio(&mut open_files, OpenFiles::STDOUT_FD)?);
     cmd.stderr(take_stdio(&mut open_files, OpenFiles::STDERR_FD)?);
@@ -147,6 +149,7 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
         // setsid() makes a new process group too.
         ProcessGroup::NewSession => cmd.lead_session(),
     }
+    cmd.ignore_signals(command.ignored_signals);
 
     Ok(cmd)
 }

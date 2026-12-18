@@ -71,6 +71,8 @@ pub trait CommandFgControlExt {
     fn take_foreground(&mut self);
     /// Arranges for the command to become a session leader when it is executed.
     fn lead_session(&mut self);
+    /// Arranges for the command to start with the signals of the given numbers ignored.
+    fn ignore_signals(&mut self, signals: Vec<i32>);
 }
 
 impl CommandFgControlExt for std::process::Command {
@@ -91,6 +93,23 @@ impl CommandFgControlExt for std::process::Command {
         // rust can't guarantee safety of code running in such a context.
         unsafe {
             self.pre_exec(pre_exec_lead_session);
+        }
+    }
+
+    fn ignore_signals(&mut self, signals: Vec<i32>) {
+        if signals.is_empty() {
+            return;
+        }
+        // SAFETY:
+        // The function runs in the forked process before it exec's the target command,
+        // and only calls signal(2), which is async-signal-safe.
+        unsafe {
+            self.pre_exec(move || {
+                for signal in &signals {
+                    libc::signal(*signal, libc::SIG_IGN);
+                }
+                Ok(())
+            });
         }
     }
 }

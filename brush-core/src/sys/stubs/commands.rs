@@ -107,6 +107,8 @@ pub trait CommandFgControlExt {
     fn take_foreground(&mut self);
     /// Arranges for the command to become a session leader when it is executed.
     fn lead_session(&mut self);
+    /// Arranges for the command to start with the signals of the given numbers ignored.
+    fn ignore_signals(&mut self, signals: Vec<i32>);
 }
 
 impl CommandFgControlExt for std::process::Command {
@@ -115,6 +117,10 @@ impl CommandFgControlExt for std::process::Command {
     }
 
     fn lead_session(&mut self) {
+        // NOTE: This is a no-op.
+    }
+
+    fn ignore_signals(&mut self, _signals: Vec<i32>) {
         // NOTE: This is a no-op.
     }
 }

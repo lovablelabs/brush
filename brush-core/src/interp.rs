@@ -277,6 +277,12 @@ impl Execute for ast::CompoundList {
                 killed.next_control_flow = ExecutionControlFlow::ExitShell;
                 return Ok(killed);
             }
+            // The job's shell runs its trap for a signal once the command before is over.
+            if shell.has_caught_job_signal()
+                && let Some(exited) = Box::pin(shell.run_caught_job_traps(params)).await?
+            {
+                return Ok(exited);
+            }
             let run_async = matches!(sep, ast::SeparatorOperator::Async);
 
             if run_async {
@@ -457,6 +463,18 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
     // the job's signals. Any other job is a shell, which a signal ends at once.
     let job_is_shell = !is_one_program(ao_list, shell);
     let killed_job = background_pid.clone();
+    if job_is_shell {
+        background_pid.mark_as_shell();
+    }
+    // bash's process for the job `( ... ) &` is that subshell.
+    if ao_list.additional.is_empty()
+        && matches!(
+            ao_list.first.seq.as_slice(),
+            [ast::Command::Compound(ast::CompoundCommand::Subshell(_), _)]
+        )
+    {
+        cloned_shell.set_background_job_is_subshell();
+    }
 
     // The job runs in a shell of its own, so only its status leaves it.
     let body = shell.task_spawner().spawn(async move {
@@ -465,9 +483,19 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
         let result = match cloned_shell.background_job_killed_status() {
             Some(status) => Ok(ExecutionResult::new(status)),
             None => {
-                cloned_ao_list
+                let ended = cloned_ao_list
                     .execute(&mut cloned_shell, &cloned_params)
-                    .await
+                    .await;
+                // A trapped signal that came during the last command still has its handler run.
+                match ended {
+                    Ok(ended) if !ended.is_exit() && cloned_shell.has_caught_job_signal() => {
+                        cloned_shell
+                            .run_caught_job_traps(&cloned_params)
+                            .await
+                            .map(|exited| exited.unwrap_or(ended))
+                    }
+                    ended => ended,
+                }
             }
         };
         // bash's job is its last command, so a signal that kills that command kills the
@@ -1171,6 +1199,7 @@ impl ExecuteBody for ast::CompoundCommand {
                 // Clone off a new subshell, and run the body of the subshell there.
                 // TODO(source-info): Do we need to reset the line number?
                 let mut subshell = shell.clone();
+                shell.hand_background_job_to_subshell(&mut subshell);
 
                 // Handle errors within the subshell context to prevent fatal errors
                 // from propagating to the parent shell — EXCEPT PolicyAborted, which

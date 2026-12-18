@@ -137,6 +137,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
                         request.open_files,
                         request.process_group,
                         request.kill_on_drop,
+                        request.ignored_signals,
                     ) {
                         Ok(c) => c,
                         Err(err) => {

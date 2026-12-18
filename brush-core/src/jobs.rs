@@ -1,7 +1,7 @@
 //! Job management
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Display;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -101,6 +101,13 @@ pub struct BackgroundPid {
     /// The number of a signal sent to the job that ends a process, or 0. The job's shell
     /// stops before its next command, as the subshell of the job would in bash.
     killed_by: Arc<watch::Sender<i32>>,
+    /// The signals the job's shell traps, by number: `true` for one it ignores.
+    trapped: Arc<std::sync::Mutex<HashMap<i32, bool>>>,
+    /// The trapped signals sent to the job whose handlers its shell has yet to run.
+    caught: Arc<watch::Sender<VecDeque<i32>>>,
+    /// Whether the job is a shell, and not programs that run in the places of the
+    /// processes bash forks for it.
+    is_shell: Arc<std::sync::atomic::AtomicBool>,
     /// Whether the job ended.
     ended: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -161,14 +168,86 @@ impl BackgroundPid {
         self.killed_status().unwrap_or(128)
     }
 
+    /// Records that the job is a shell, which takes the job's signals itself.
+    pub(crate) fn mark_as_shell(&self) {
+        self.is_shell.store(true, Ordering::Release);
+    }
+
+    /// Returns whether the job is a shell, which takes the job's signals itself.
+    pub(crate) fn is_shell(&self) -> bool {
+        self.is_shell.load(Ordering::Acquire)
+    }
+
+    /// Returns the signals the job ignores.
+    pub(crate) fn ignored_signals(&self) -> Vec<traps::TrapSignal> {
+        self.trapped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(_, ignored)| **ignored)
+            .filter_map(|(number, _)| traps::TrapSignal::try_from(*number).ok())
+            .collect()
+    }
+
+    /// Records the signals the job's shell traps, by number: `true` for one it ignores.
+    pub(crate) fn set_trapped(&self, trapped: HashMap<i32, bool>) {
+        *self
+            .trapped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = trapped;
+    }
+
+    /// Takes the trapped signal that was sent to the job first, for the job's shell to run
+    /// the handler of.
+    pub(crate) fn take_caught(&self) -> Option<i32> {
+        if self.caught.borrow().is_empty() {
+            return None;
+        }
+        let mut taken = None;
+        self.caught.send_modify(|caught| taken = caught.pop_front());
+        taken
+    }
+
+    /// Returns whether a trapped signal was sent to the job and its handler has yet to run.
+    pub(crate) fn has_caught(&self) -> bool {
+        !self.caught.borrow().is_empty()
+    }
+
+    /// Waits until a signal that the job's shell traps was sent to the job, and returns its
+    /// number. The signal stays for the shell to take.
+    pub async fn caught(&self) -> i32 {
+        let mut caught = self.caught.subscribe();
+        let _ = caught.wait_for(|caught| !caught.is_empty()).await;
+        self.caught.borrow().front().copied().unwrap_or_default()
+    }
+
     /// Sends `signal` to the job: to the processes it runs now, and, if the signal ends a
-    /// process, to the job's shell, which stops before its next command.
+    /// process, to the job's shell, which stops before its next command. A signal that the
+    /// job's shell traps goes to the shell alone, as bash signals only the job's process.
     ///
     /// The job runs as a task of this process, so no process stands for all of it. Its
     /// process ID is that of its first process, which may have ended long ago.
     pub(crate) fn deliver(&self, signal: traps::TrapSignal) -> Result<(), error::Error> {
         if self.has_ended() {
             return Err(error::ErrorKind::NoSuchProcess.into());
+        }
+        let trapped = i32::try_from(signal).ok().and_then(|number| {
+            let trapped = self
+                .trapped
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Some((number, *trapped.get(&number)?))
+        });
+        if let Some((number, ignored)) = trapped
+            && sys::signal::can_be_trapped(signal)
+        {
+            if !ignored {
+                self.caught.send_modify(|caught| caught.push_back(number));
+            } else if !self.is_shell() {
+                // The job's programs started with the signal ignored, and may handle it.
+                self.signal_recent_processes(signal);
+            }
+            return Ok(());
         }
         // Held from the note of the signal on, so that a process recorded meanwhile gets it.
         let recent = self
@@ -184,6 +263,19 @@ impl BackgroundPid {
             }
         }
         Ok(())
+    }
+
+    /// Sends `signal` to the processes the job started last that still run.
+    fn signal_recent_processes(&self, signal: traps::TrapSignal) {
+        let recent = self
+            .recent_processes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for pid in recent.iter().copied() {
+            if sys::signal::is_own_child(pid) {
+                let _ = sys::signal::kill_process(pid, signal);
+            }
+        }
     }
 
     /// Gives a job that has no process ID yet a number that no process has. Returns whether

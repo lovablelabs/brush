@@ -446,7 +446,6 @@ cases:
   # Dispositions programs inherit (read from /proc, so Linux only)
   #
   - name: "programs inherit the signals the shell ignores"
-    known_failure: true # TODO(signals): programs inherit dispositions from the process
     incompatible_platforms: ["macos"]
     stdin: |
       show() {

@@ -60,6 +60,14 @@ pub(crate) const fn continue_stopped_on(signal: traps::TrapSignal) -> bool {
     )
 }
 
+/// Returns whether a process can handle or ignore the given signal.
+pub(crate) const fn can_be_trapped(signal: traps::TrapSignal) -> bool {
+    !matches!(
+        signal,
+        traps::TrapSignal::Signal(Signal::SIGKILL | Signal::SIGSTOP)
+    )
+}
+
 /// Returns the number of the signal if it ends a process that neither handles nor ignores
 /// it.
 pub(crate) const fn ends_process_by_default(signal: traps::TrapSignal) -> Option<i32> {

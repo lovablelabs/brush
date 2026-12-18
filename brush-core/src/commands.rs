@@ -267,6 +267,7 @@ pub fn compose_launch_request<S: AsRef<str>, SE: extensions::ShellExtensions>(
         open_files: context.iter_fds().into(),
         process_group: processes::ProcessGroup::Inherit,
         kill_on_drop: context.shell.options().kill_external_commands_on_drop,
+        ignored_signals: context.shell.traps().ignored_signal_numbers(),
     }
 }
 
@@ -877,6 +878,7 @@ pub(crate) fn execute_external_command(
                     request.open_files,
                     request.process_group,
                     request.kill_on_drop,
+                    request.ignored_signals,
                 ) {
                     Ok(child) => {
                         if let Some(pid) = child.pid() {
@@ -914,7 +916,10 @@ pub(crate) fn execute_external_command(
                     }
                 }
                 let job = context.shell.background_job();
-                match guard.run_nested_shell(&argv, &cwd, &env, stdin_bytes, job) {
+                let ran = guard.run_nested_shell(&argv, &cwd, &env, stdin_bytes, job);
+                // The job's signals are this shell's again.
+                context.shell.sync_background_job_traps();
+                match ran {
                     Ok(nested) => {
                         let duration_us =
                             u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);

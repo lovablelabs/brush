@@ -1,7 +1,8 @@
 //! Facilities for configuring trap handlers.
 
+use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 use std::str::FromStr;
-use std::{collections::HashMap, fmt::Display};
 
 use itertools::Itertools as _;
 
@@ -182,6 +183,17 @@ pub struct TrapHandlerConfig {
     /// `trap` lists that handler, but the subshell does not run it.
     #[cfg_attr(feature = "serde", serde(skip))]
     exit_handler_is_inherited: bool,
+    /// In a subshell: the signals whose handlers are those of the shell it came from.
+    /// `trap` lists them, but the subshell takes those signals as an untrapped shell does.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    inherited_signals: HashSet<TrapSignal>,
+    /// The signals this shell ignores as part of a background job: without job control,
+    /// bash's jobs ignore `SIGINT` and `SIGQUIT`. Removing their trap leaves them ignored.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    job_ignored: HashSet<TrapSignal>,
+    /// The signals that were ignored when this shell started, which it cannot trap.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    ignored_on_entry: HashSet<TrapSignal>,
 }
 
 impl TrapHandlerConfig {
@@ -217,7 +229,80 @@ impl TrapHandlerConfig {
         Self {
             handlers: self.handlers.clone(),
             exit_handler_is_inherited: self.handles(TrapSignal::Exit),
+            // An ignored signal stays ignored in a subshell.
+            inherited_signals: self
+                .handlers
+                .iter()
+                .filter(|(signal, handler)| {
+                    matches!(signal, TrapSignal::Signal(_)) && !handler.command.is_empty()
+                })
+                .map(|(signal, _)| *signal)
+                .collect(),
+            job_ignored: self.job_ignored.clone(),
+            ignored_on_entry: self.ignored_on_entry.clone(),
         }
+    }
+
+    /// Makes this shell ignore `SIGINT` and `SIGQUIT`, as the shell of a background job
+    /// does in bash without job control.
+    pub(crate) fn ignore_interrupts_as_job(&mut self) {
+        let interrupts = ["INT", "QUIT"].into_iter();
+        self.job_ignored
+            .extend(interrupts.filter_map(|name| TrapSignal::try_from(name).ok()));
+    }
+
+    /// Records signals that were ignored when this shell started: it cannot trap them.
+    pub(crate) fn ignore_from_entry(&mut self, signals: impl IntoIterator<Item = TrapSignal>) {
+        self.ignored_on_entry.extend(signals);
+    }
+
+    /// Returns whether this shell ignores the given signal, and so do the programs it
+    /// starts.
+    pub fn ignores(&self, signal: TrapSignal) -> bool {
+        if self.ignored_on_entry.contains(&signal) {
+            return true;
+        }
+        match self.handlers.get(&signal) {
+            Some(handler) if !self.inherited_signals.contains(&signal) => {
+                handler.command.is_empty()
+            }
+            _ => self.job_ignored.contains(&signal),
+        }
+    }
+
+    /// Returns the numbers of the signals this shell ignores, in order.
+    pub fn ignored_signal_numbers(&self) -> Vec<i32> {
+        let mut numbers: Vec<i32> = self
+            .handlers
+            .keys()
+            .chain(&self.job_ignored)
+            .chain(&self.ignored_on_entry)
+            .filter(|signal| matches!(signal, TrapSignal::Signal(_)) && self.ignores(**signal))
+            .filter_map(|signal| i32::try_from(*signal).ok())
+            .collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        numbers
+    }
+
+    /// Returns the signals this shell acts on by itself, by number: `true` for one it
+    /// ignores.
+    pub(crate) fn own_signal_dispositions(&self) -> HashMap<i32, bool> {
+        let handled = self
+            .handlers
+            .iter()
+            .filter(|(signal, handler)| {
+                matches!(signal, TrapSignal::Signal(_))
+                    && !handler.command.is_empty()
+                    && !self.inherited_signals.contains(signal)
+                    && !self.ignored_on_entry.contains(signal)
+            })
+            .filter_map(|(signal, _)| Some((i32::try_from(*signal).ok()?, false)));
+        let ignored = self
+            .ignored_signal_numbers()
+            .into_iter()
+            .map(|number| (number, true));
+        handled.chain(ignored).collect()
     }
 
     /// Registers a handler for a trap signal.
@@ -233,9 +318,13 @@ impl TrapHandlerConfig {
         command: String,
         source_info: crate::SourceInfo,
     ) {
+        if self.ignored_on_entry.contains(&signal_type) {
+            return;
+        }
         if signal_type == TrapSignal::Exit {
             self.exit_handler_is_inherited = false;
         }
+        self.inherited_signals.remove(&signal_type);
         let _ = self.handlers.insert(
             signal_type,
             TrapHandler {
@@ -251,9 +340,13 @@ impl TrapHandlerConfig {
     ///
     /// * `signal_type` - The type of signal to remove handlers for.
     pub fn remove_handlers(&mut self, signal_type: TrapSignal) {
+        if self.ignored_on_entry.contains(&signal_type) {
+            return;
+        }
         if signal_type == TrapSignal::Exit {
             self.exit_handler_is_inherited = false;
         }
+        self.inherited_signals.remove(&signal_type);
         self.handlers.remove(&signal_type);
     }
 }

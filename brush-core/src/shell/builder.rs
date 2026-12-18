@@ -289,6 +289,8 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             start_order: crate::start_order::StartOrder::default(),
             substitution_depth: 0,
             own_background_pid: None,
+            owns_background_job: false,
+            background_job_is_subshell: false,
             last_background_pid: None,
             output_substitutions: jobs::RunningCount::default(),
             input_substitutions: jobs::RunningCount::default(),

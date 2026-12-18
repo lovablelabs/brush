@@ -74,6 +74,10 @@ pub(crate) const fn continue_stopped_on(_signal: traps::TrapSignal) -> bool {
     false
 }
 
+pub(crate) const fn can_be_trapped(_signal: traps::TrapSignal) -> bool {
+    false
+}
+
 pub(crate) const fn ends_process_by_default(_signal: traps::TrapSignal) -> Option<i32> {
     None
 }

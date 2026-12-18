@@ -73,6 +73,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for TrapCommand {
                     }
                 }
             }
+            context.shell.sync_background_job_traps();
             Ok(result)
         }
     }

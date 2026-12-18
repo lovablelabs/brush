@@ -31,8 +31,26 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
 
     async fn execute(
         self,
-        context: brush_core::ExecutionContext<'_, SE>,
+        mut context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
+        let Some(job) = context.shell.owned_background_job().cloned() else {
+            return self.wait_for(&mut context).await;
+        };
+        // In the shell of a background job, a signal that the shell traps ends the wait.
+        tokio::select! {
+            result = self.wait_for(&mut context) => result,
+            signal = job.caught() => {
+                Ok(ExecutionResult::new(128u8.wrapping_add(u8::try_from(signal).unwrap_or(0))))
+            }
+        }
+    }
+}
+
+impl WaitCommand {
+    async fn wait_for<SE: brush_core::ShellExtensions>(
+        &self,
+        context: &mut brush_core::ExecutionContext<'_, SE>,
+    ) -> Result<ExecutionResult, brush_core::Error> {
         if self.wait_for_terminate {
             return error::unimp("wait -f");
         }
@@ -63,7 +81,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
                         // background job ends only that job.
                         result = job.wait().await?.exit_code.into();
                         let killed = killed_job(job);
-                        report_killed_jobs(&context, killed);
+                        report_killed_jobs(context, killed);
                     } else if let Some(exit_code) = context.shell.jobs_mut().take_finished_job(id) {
                         result = exit_code.into();
                     } else {
@@ -82,7 +100,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
                     if let Some(job) = jobs.job_with_pid(pid) {
                         result = job.wait().await?.exit_code.into();
                         let killed = killed_job(job);
-                        report_killed_jobs(&context, killed);
+                        report_killed_jobs(context, killed);
                     } else if let Some(exit_code) = jobs.finished_exit_code(pid) {
                         result = exit_code.into();
                     } else {
@@ -111,7 +129,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
             // Wait for all jobs.
             let mut jobs = context.shell.jobs_mut().wait_all().await?;
             let killed: Vec<_> = jobs.iter_mut().filter_map(killed_job).collect();
-            report_killed_jobs(&context, killed);
+            report_killed_jobs(context, killed);
 
             if context.shell.options().enable_job_control {
                 for job in jobs {
