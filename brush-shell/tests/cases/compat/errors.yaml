@@ -790,6 +790,15 @@ cases:
       echo "price ${item.cost}"; echo "same line"
       echo "after: $?"
 
+  - name: "A bad substitution with quotes or an expansion in it fails its line"
+    ignore_stderr: true
+    stdin: |
+      echo "value ${r.get('key')}"; echo "same line"
+      echo "after: $?"
+      k=key
+      echo "value ${r.get("$k")}"; echo "same line"
+      echo "after: $?"
+
   - name: "A bad substitution ends an errexit shell"
     ignore_stderr: true
     stdin: |
