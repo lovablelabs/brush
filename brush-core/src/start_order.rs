@@ -20,6 +20,10 @@ const LONGEST_WAIT: Duration = Duration::from_millis(2);
 /// The longest a shell that forks again waits for the shells it started before.
 const LONGEST_YIELD: Duration = Duration::from_millis(1);
 
+/// The longest a script that has ended waits for the jobs it started last. What they
+/// print later is lost, so this is long enough for a busy machine.
+const LONGEST_LAST_YIELD: Duration = Duration::from_millis(100);
+
 /// How often a stage that waits to start a program looks whether it may.
 const CLEARANCE_POLL: Duration = Duration::from_micros(20);
 
@@ -333,9 +337,18 @@ impl StartOrder {
     /// Opens the gates of the background jobs and waits a moment for them to get past
     /// their quick start, as they would while this shell forks again.
     pub(crate) async fn yield_to_started(&self) {
+        self.yield_to_started_for(LONGEST_YIELD).await;
+    }
+
+    /// As [`Self::yield_to_started`], when the script has ended.
+    pub(crate) async fn yield_to_last_started(&self) {
+        self.yield_to_started_for(LONGEST_LAST_YIELD).await;
+    }
+
+    async fn yield_to_started_for(&self, limit: Duration) {
         let progress = self.release_jobs_and_wait(true);
         if !progress.is_empty() {
-            let _ = tokio::time::timeout(LONGEST_YIELD, async {
+            let _ = tokio::time::timeout(limit, async {
                 for progressed in progress {
                     let _ = progressed.await;
                 }

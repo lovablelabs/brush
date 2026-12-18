@@ -801,7 +801,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Lets the background jobs this shell has just started run for a moment, as bash's
     /// forked children run while bash goes on. Call it when the script has ended.
     pub async fn yield_to_background_jobs(&self) {
-        self.start_order.yield_to_started().await;
+        self.start_order.yield_to_last_started().await;
     }
 
     /// Returns the order this shell starts other shells in.
