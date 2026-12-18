@@ -1126,6 +1126,7 @@ async fn run_substitution_command(
     command: String,
 ) -> Result<ExecutionResult, error::Error> {
     // Parse the string into a whole shell program.
+    let command_text = command.clone();
     let parse_result = shell.parse_string(command);
 
     // Check for a command that is only an input redirection ("< file").
@@ -1139,13 +1140,30 @@ async fn run_substitution_command(
         }
     }
 
-    // TODO(source-info): review this
-    let source_info = crate::SourceInfo::from("main");
+    // bash reports a substitution's syntax error under this name.
+    let source_info = crate::SourceInfo::from("command substitution");
+
+    // As bash does, show the line of an unexpected token after the error.
+    let error_line = match &parse_result {
+        Err(brush_parser::ParseError::ParsingNear(position, _)) => command_text
+            .lines()
+            .nth(position.line.saturating_sub(1))
+            .map(|text| (position.line, text.to_owned())),
+        _ => None,
+    };
 
     // Handle the parse result using default shell behavior.
     let result = shell
         .run_parsed_result(parse_result, &source_info, &params)
         .await;
+    if let Some((line, text)) = error_line {
+        let source_line = error::Error::from(error::ErrorKind::SyntaxErrorSourceLineIn(
+            source_info.source.clone(),
+            line,
+            text,
+        ));
+        let _ = shell.display_error(&mut params.stderr(&shell), &source_line);
+    }
     shell.run_subshell_exit_trap(&params, result).await
 }
 

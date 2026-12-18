@@ -12,6 +12,21 @@ pub enum ParseError {
     #[error("syntax error at end of input")]
     ParsingAtEndOfInput,
 
+    /// The input ended with a command still open, as bash reports it: the line the
+    /// input ends at, and the innermost compound command left open with its line.
+    #[error("line {line}: syntax error: unexpected end of file{}", .command.as_ref().map_or_else(String::new, |(word, line)| std::format!(" from `{word}' command on line {line}")))]
+    UnexpectedEndOfFile {
+        /// The line the input ends at.
+        line: usize,
+        /// The word that opens the innermost open compound command, and its line.
+        command: Option<(String, usize)>,
+    },
+
+    /// The input ended inside parentheses that were opened on the given line: those of
+    /// an arithmetic command, a compound assignment or a process substitution.
+    #[error("line {0}: unexpected EOF while looking for matching `)'")]
+    UnmatchedParenthesis(usize),
+
     /// An error occurred while tokenizing the input stream.
     #[error("{} (detected near {})", .inner, .position.as_ref().map_or_else(|| String::from("<unknown position>"), |p| std::format!("line {} col {}", p.line, p.column)))]
     Tokenizing {
@@ -40,7 +55,9 @@ pub mod miette {
                 Self::Tokenizing { ref position, .. } => position
                     .as_ref()
                     .map(|p| SourceOffset::from_location(&input, p.line, p.column)),
-                Self::ParsingAtEndOfInput => {
+                Self::ParsingAtEndOfInput
+                | Self::UnexpectedEndOfFile { .. }
+                | Self::UnmatchedParenthesis(_) => {
                     Some(SourceOffset::from_location(&input, usize::MAX, usize::MAX))
                 }
             };

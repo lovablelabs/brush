@@ -1011,13 +1011,13 @@ peg::parser! {
         rule dollar_sign_word_piece() -> WordPiece =
             arithmetic_expansion() /
             legacy_arithmetic_expansion() /
-            command_substitution() /
+            command_substitution(false) /
             parameter_expansion()
 
         rule double_quoted_word_piece() -> WordPiece =
             arithmetic_expansion() /
             legacy_arithmetic_expansion() /
-            command_substitution() /
+            command_substitution(true) /
             parameter_expansion() /
             double_quoted_escape_sequence() /
             double_quoted_text()
@@ -1095,7 +1095,7 @@ peg::parser! {
             line_continuation(o) { None } /
             piece:arithmetic_expansion() { Some(piece) } /
             piece:legacy_arithmetic_expansion() { Some(piece) } /
-            piece:command_substitution() { Some(piece) } /
+            piece:command_substitution(false) { Some(piece) } /
             piece:quoted_text_dollar_quoted(o, between_quotes) { Some(piece) } /
             piece:parameter_expansion() { Some(piece) } /
             piece:quoted_text_escape_sequence(o, between_quotes) { Some(piece) } /
@@ -1347,9 +1347,11 @@ peg::parser! {
         rule variable_name() -> &'input str =
             $(!['0'..='9'] ['_' | '0'..='9' | 'a'..='z' | 'A'..='Z']+)
 
-        pub(crate) rule command_substitution() -> WordPiece =
+        // `in_double_quotes` tells whether the substitution stands between double quotes,
+        // where a backquoted command's `\"` is a plain `"`.
+        pub(crate) rule command_substitution(in_double_quotes: bool) -> WordPiece =
             "$(" c:command_substitution_body() ")" { WordPiece::CommandSubstitution(c.to_owned()) } /
-            "`" c:backquoted_command() "`" { WordPiece::BackquotedCommandSubstitution(c) }
+            "`" c:backquoted_command(in_double_quotes) "`" { WordPiece::BackquotedCommandSubstitution(c) }
 
         // The tokenizer already has the logic to find where the command ends (e.g., skipping
         // over here-doc bodies), so we leverage it here. `pos` and `body.len()` are both
@@ -1362,8 +1364,8 @@ peg::parser! {
             }
         }}
 
-        rule backquoted_command() -> String =
-            chars:(backquoted_char()*) {
+        rule backquoted_command(in_double_quotes: bool) -> String =
+            chars:(backquoted_char(in_double_quotes)*) {
                 let mut command: String = chars.into_iter().collect();
                 // TODO(tokenizer): A backslash ending the input is reported as an unterminated
                 // escape, where bash takes it literally; escape it so it stays literal.
@@ -1373,10 +1375,11 @@ peg::parser! {
                 command
             }
 
-        // As in bash, a backslash is removed only before `$`, `` ` ``, or `\`. (The tokenizer
-        // already removed line continuations.)
-        rule backquoted_char() -> &'input str =
+        // As in bash, a backslash is removed only before `$`, `` ` ``, or `\`, and between
+        // double quotes also before `"`. (The tokenizer already removed line continuations.)
+        rule backquoted_char(in_double_quotes: bool) -> &'input str =
             "\\" s:$(['$' | '`' | '\\']) { s } /
+            "\\" s:$("\"") {? if in_double_quotes { Ok(s) } else { Err("backquoted char") } } /
             s:$([^'`']) { s }
 
         rule arithmetic_expansion() -> WordPiece =
@@ -1578,7 +1581,11 @@ mod tests {
 
     #[test]
     fn parse_command_substitution() -> Result<()> {
-        super::expansion_parser::command_substitution("$(echo hi)", &ParserOptions::default())?;
+        super::expansion_parser::command_substitution(
+            "$(echo hi)",
+            &ParserOptions::default(),
+            false,
+        )?;
 
         assert_ron_snapshot!(test_parse("$(echo hi)")?);
 
@@ -1590,6 +1597,7 @@ mod tests {
         super::expansion_parser::command_substitution(
             r#"$(echo "hi")"#,
             &ParserOptions::default(),
+            false,
         )?;
 
         assert_ron_snapshot!(test_parse(r#"$(echo "hi")"#)?);

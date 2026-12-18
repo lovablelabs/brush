@@ -456,6 +456,19 @@ impl CallStack {
         }
     }
 
+    /// Tells the top stack frame the line, within nested source, of that source's first
+    /// command, if no command of it has run yet.
+    pub fn anchor_nested_lines(&mut self, line: usize) {
+        if let Some(nested) = self
+            .frames
+            .front_mut()
+            .and_then(|frame| frame.nested_lines.as_mut())
+            && nested.first.is_none()
+        {
+            nested.first = Some(line);
+        }
+    }
+
     /// Replaces how the top stack frame numbers the lines of nested source, returning
     /// what it had before.
     pub fn replace_nested_lines(&mut self, nested: Option<NestedLines>) -> Option<NestedLines> {

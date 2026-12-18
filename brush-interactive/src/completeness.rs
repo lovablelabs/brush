@@ -40,7 +40,11 @@ fn needs_more_input_locked(shell: &Shell<impl brush_core::ShellExtensions>, inpu
             true
         }
         // Ran out of tokens partway through a construct; more input may complete it.
-        Err(brush_parser::ParseError::ParsingAtEndOfInput) => true,
+        Err(
+            brush_parser::ParseError::ParsingAtEndOfInput
+            | brush_parser::ParseError::UnexpectedEndOfFile { .. }
+            | brush_parser::ParseError::UnmatchedParenthesis(_),
+        ) => true,
         // A bad token at a specific position stays bad no matter what follows it.
         Err(_) => false,
         // Parsed cleanly. One catch: a trailing backslash-newline is a line

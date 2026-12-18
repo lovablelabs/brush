@@ -33,6 +33,56 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for EvalCommand {
             // pass through the result and honor its requested control flow. eval
             // executes in the current environment, so all control flow (return,
             // exit, break, continue) should propagate.
+            // bash reports a syntax error in the string under `eval`, with the line.
+            if let Err(err) = context.shell.parse_string(args_concatenated.as_str()) {
+                let source = brush_core::SourceInfo::from("eval");
+                let error_line = match &err {
+                    brush_core::parser::ParseError::ParsingNear(position, _) => args_concatenated
+                        .lines()
+                        .nth(position.line.saturating_sub(1))
+                        .map(|text| (position.line, text.to_owned())),
+                    _ => None,
+                };
+                // bash reads the string a line at a time, so the lines before the error run.
+                {
+                    let (_, eval_line) = context.shell.error_location();
+                    let lines: Vec<&str> = args_concatenated.lines().collect();
+                    // An error with no token to point at may be on any line.
+                    let error_at = error_line.as_ref().map_or(lines.len(), |(line, _)| *line);
+                    let before = (1..error_at)
+                        .rev()
+                        .filter_map(|count| lines.get(..count).map(|lines| lines.join("\n")))
+                        .find(|before| context.shell.parse_string(before.as_str()).is_ok());
+                    if let Some(before) = before {
+                        let nested = context.shell.start_nested_lines(Some(1));
+                        let result = context
+                            .shell
+                            .run_string(before, &source_info, &context.params)
+                            .await;
+                        context.shell.restore_nested_lines(nested);
+                        let result = result?;
+                        if !result.is_normal_flow() {
+                            return Ok(result);
+                        }
+                        if let Some(eval_line) = eval_line {
+                            context.shell.set_current_line(eval_line);
+                        }
+                    }
+                }
+                let err =
+                    brush_core::Error::from(brush_core::ErrorKind::ParseError(err, source.clone()));
+                context.shell.display_error(&mut context.stderr(), &err)?;
+                if let Some((line, text)) = error_line {
+                    let source_line = brush_core::Error::from(
+                        brush_core::ErrorKind::SyntaxErrorSourceLineIn(source.source, line, text),
+                    );
+                    context
+                        .shell
+                        .display_error(&mut context.stderr(), &source_line)?;
+                }
+                return Ok(ExecutionResult::new(2));
+            }
+
             // The string's lines continue from the line of the `eval` command.
             let lines = context.shell.start_nested_lines(Some(1));
             let result = context

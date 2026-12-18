@@ -1677,6 +1677,8 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                         error::ErrorKind::ReadonlyVariableNamed(_)
                             | error::ErrorKind::BadSubstitution(_)
                             | error::ErrorKind::BadSubstitutionIn(_)
+                            | error::ErrorKind::InvalidIndirectExpansion(_)
+                            | error::ErrorKind::InvalidVariableName(_)
                             | error::ErrorKind::EvalError(_)
                     ) =>
                 {

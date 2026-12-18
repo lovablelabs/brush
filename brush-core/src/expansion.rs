@@ -2319,9 +2319,21 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         if !indirect {
             Ok(expansion)
         } else {
+            // An unset parameter has nothing to name; a value that is no name names nothing.
+            if expansion.undefined {
+                return Err(error::ErrorKind::InvalidIndirectExpansion(
+                    parameter
+                        .to_string()
+                        .trim_start_matches("${")
+                        .trim_end_matches('}')
+                        .to_owned(),
+                )
+                .into());
+            }
             let parameter_str: String = self.fields_to_string(expansion);
             let inner_parameter =
-                brush_parser::word::parse_parameter(parameter_str.as_str(), &self.parser_options)?;
+                brush_parser::word::parse_parameter(parameter_str.as_str(), &self.parser_options)
+                    .map_err(|_err| error::ErrorKind::InvalidVariableName(parameter_str.clone()))?;
 
             self.expand_parameter_without_indirect(&inner_parameter, allow_unset_vars, context)
                 .await

@@ -21,6 +21,7 @@ pub mod word;
 mod error;
 mod parser;
 mod source;
+mod syntax_error;
 mod tokenizer;
 
 #[cfg(test)]
@@ -38,6 +39,7 @@ pub use parser::winnow_str;
 pub use parser::{Parser, ParserBuilder, ParserImpl, ParserOptions, SourceInfo, parse_tokens};
 
 pub use source::{SourcePosition, SourcePositionOffset, SourceSpan};
+pub use syntax_error::refine_syntax_error;
 pub use tokenizer::{
     Token, TokenLocation, TokenizerError, TokenizerOptions, tokenize_str,
     tokenize_str_with_options, uncached_tokenize_str, unquote_str,

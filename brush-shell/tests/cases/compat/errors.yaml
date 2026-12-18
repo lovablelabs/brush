@@ -826,6 +826,35 @@ cases:
       "$0" script.sh
       rm script.sh
 
+  - name: "An indirect expansion of an unset or badly named parameter ends the line"
+    ignore_stderr: true
+    stdin: |
+      cat > script.sh <<'EOF'
+      K=A; A=5; echo "${!K}"
+      unset K; echo "${!K:-default}"; echo "same line"
+      echo "next line: $?"
+      K='a b'; echo "${!K}"; echo "same line"
+      echo "next line: $?"
+      EOF
+      "$0" script.sh; echo "rc=$?"
+      rm script.sh
+
+  - name: "eval runs the lines before a syntax error in its string"
+    ignore_stderr: true
+    stdin: |
+      eval 'echo first
+      echo second
+      if then
+      echo third'
+      echo "rc=$?"
+
+  - name: "A backquoted command between double quotes takes an escaped double quote"
+    stdin: |
+      echo "`echo \"quoted\" word`"
+      echo "`echo \$HOME | tr -d /`" | wc -c | tr -d ' '
+      x="`printf '%s|' \"a b\" c`"; echo "$x"
+      echo `echo \"kept\"`
+
   - name: "A bad substitution ends an errexit shell"
     ignore_stderr: true
     stdin: |

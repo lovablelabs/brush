@@ -151,6 +151,15 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             Err(_) => (self.parse(script.as_slice()), None),
         };
 
+        // As bash does, show the line of an unexpected token after the error.
+        let error_line = match (&parse_result, std::str::from_utf8(&script)) {
+            (Err(brush_parser::ParseError::ParsingNear(position, _)), Ok(script)) => script
+                .lines()
+                .nth(position.line.saturating_sub(1))
+                .map(|text| (position.line, text.to_owned())),
+            _ => None,
+        };
+
         self.enter_nested_eval();
         let res = self
             .run_in_script_frame(
@@ -163,6 +172,14 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             )
             .await;
         self.exit_nested_eval();
+        if let Some((line, text)) = error_line {
+            let source_line = error::Error::from(error::ErrorKind::SyntaxErrorSourceLineIn(
+                source_info.source.clone(),
+                line,
+                text,
+            ));
+            let _ = self.display_error(&mut params.stderr(self), &source_line);
+        }
         res
     }
 
@@ -180,14 +197,25 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let Some((closed, warnings)) = close_open_here_documents(script, err) else {
             return parse_result;
         };
-        let Ok(program) = self.parse_string(closed) else {
-            return parse_result;
+        let lines = script.lines().count();
+        let closed_result = match self.parse_string(closed) {
+            // The input also ends inside a command, at the script's own last line.
+            Err(brush_parser::ParseError::UnexpectedEndOfFile { command, .. }) => {
+                Err(brush_parser::ParseError::UnexpectedEndOfFile {
+                    line: lines + 1,
+                    command,
+                })
+            }
+            Err(_) => return parse_result,
+            ok => ok,
         };
+        // bash warns once it reaches the end of the input, at the last line.
+        self.set_current_line(lines);
         for warning in warnings {
             let warning = error::Error::from(error::ErrorKind::Warning(warning));
             let _ = self.display_error(&mut params.stderr(self), &warning);
         }
-        Ok(program)
+        closed_result
     }
 
     /// Returns the complete commands on the lines before a script's syntax error.
@@ -476,15 +504,42 @@ fn close_open_here_documents(
     if !closed.ends_with('\n') {
         closed.push('\n');
     }
-    let mut warnings = Vec::new();
+    let mut open_documents = Vec::new();
     for (tag, position) in tags.split(", ").zip(positions.split(", ")) {
         let tag = brush_parser::unquote_str(tag.trim_matches('`'));
-        let line = position.split(',').next().unwrap_or_default();
         closed.push_str(&tag);
         closed.push('\n');
-        warnings.push(format!(
-            "here-document at line {line} delimited by end-of-file (wanted `{tag}')"
-        ));
+        open_documents.push((tag, position));
     }
+    let tokens = brush_parser::tokenize_str(&closed).unwrap_or_default();
+    let warnings = open_documents
+        .into_iter()
+        .map(|(tag, position)| {
+            let line = here_document_line(&tokens, position);
+            format!("here-document at line {line} delimited by end-of-file (wanted `{tag}')")
+        })
+        .collect();
     Some((closed, warnings))
+}
+
+/// Returns the line bash names a here-document by: the last line read before its body,
+/// which is the line of its tag unless another here-document's body comes first. `position`
+/// is where its tag is, as `line,column`.
+fn here_document_line(tokens: &[brush_parser::Token], position: &str) -> String {
+    let tag_line = position.split(',').next().unwrap_or_default();
+    let body_line = tokens.windows(2).find_map(|pair| {
+        let [tag, body] = pair else {
+            return None;
+        };
+        // The tag's position is where the tag ends.
+        let at_tag = {
+            let end = &tag.location().end;
+            format!("{},{}", end.line, end.column) == position
+        };
+        at_tag.then(|| body.location().start.line)
+    });
+    match body_line {
+        Some(line) if line > 1 => (line - 1).to_string(),
+        _ => tag_line.to_owned(),
+    }
 }

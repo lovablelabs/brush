@@ -351,6 +351,10 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         use brush_parser::ast::SourceLocation as _;
 
         let mut position = cmd.location().map(|span| span.start);
+        // Nested source counts its lines from where its first command starts.
+        if let Some(start) = &position {
+            self.call_stack.anchor_nested_lines(start.line);
+        }
         if let brush_parser::ast::Command::Simple(simple) = cmd {
             let first_word = simple
                 .prefix

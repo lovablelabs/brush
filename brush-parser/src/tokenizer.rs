@@ -305,6 +305,7 @@ impl NestedExpansion {
     const fn unterminated_error(self) -> TokenizerError {
         match self {
             Self::ParameterExpansion => TokenizerError::UnterminatedVariable,
+            Self::CommandSubstitution => TokenizerError::UnterminatedCommandSubstitution,
             _ => TokenizerError::UnterminatedExpansion,
         }
     }
@@ -731,7 +732,7 @@ pub fn uncached_tokenize_str(
 /// # Errors
 ///
 /// Returns an error if the closing `)` can't be found: either the input ends first
-/// ([`TokenizerError::UnterminatedExpansion`]), or tokenizing the command fails before
+/// ([`TokenizerError::UnterminatedCommandSubstitution`]), or tokenizing the command fails before
 /// reaching it (e.g., an unterminated quote or here-document). This is not a syntax
 /// check of the command itself; it's parsed separately, when it is executed.
 pub(crate) fn command_substitution_body<'a>(
@@ -2137,7 +2138,8 @@ SOMETHING
         ] {
             assert_matches!(
                 tokenize_str(input),
-                Err(TokenizerError::UnterminatedExpansion),
+                Err(TokenizerError::UnterminatedExpansion
+                    | TokenizerError::UnterminatedCommandSubstitution),
                 "for {input:?}"
             );
         }
@@ -2440,10 +2442,10 @@ HERE2
     #[test]
     fn tokenize_unterminated_command_substitution() {
         // $( is consumed before the tokenizer knows whether it's $( or $((,
-        // so it goes through consume_nested_expansion and yields UnterminatedExpansion.
+        // so it goes through consume_nested_expansion, as a command substitution.
         assert_matches!(
             tokenize_str("$("),
-            Err(TokenizerError::UnterminatedExpansion)
+            Err(TokenizerError::UnterminatedCommandSubstitution)
         );
     }
 
@@ -2499,7 +2501,7 @@ HERE2
         let options = TokenizerOptions::default();
         assert_matches!(
             command_substitution_body("echo hi", &options),
-            Err(TokenizerError::UnterminatedExpansion)
+            Err(TokenizerError::UnterminatedCommandSubstitution)
         );
         assert_matches!(
             command_substitution_body("echo 'hi)", &options),

@@ -82,6 +82,19 @@ pub enum ErrorKind {
     #[error("line {0}: `{1}'")]
     SyntaxErrorSourceLine(usize, String),
 
+    /// The source line of a syntax error in the named source, such as a command
+    /// substitution.
+    #[error("{0}: line {1}: `{2}'")]
+    SyntaxErrorSourceLineIn(String, usize, String),
+
+    /// An indirect expansion (`${!name}`) of a parameter that is unset.
+    #[error("{0}: invalid indirect expansion")]
+    InvalidIndirectExpansion(String),
+
+    /// An indirect expansion (`${!name}`) of a parameter whose value is not a name.
+    #[error("{0}: invalid variable name")]
+    InvalidVariableName(String),
+
     /// A `test` or `[` command's arguments don't form an expression.
     #[error("{0}")]
     TestCommandUsage(String),

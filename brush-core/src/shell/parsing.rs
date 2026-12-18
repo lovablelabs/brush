@@ -57,7 +57,10 @@ fn parse_string_impl(
     let mut parser = create_parser(s.as_bytes(), parser_options);
 
     tracing::debug!(target: trace_categories::PARSE, "Parsing string as program...");
-    parser.parse_program()
+    // A script that fails to parse reports what bash reports for it.
+    parser
+        .parse_program()
+        .map_err(|err| brush_parser::refine_syntax_error(s, parser_options, err))
 }
 
 pub(super) fn create_parser<R: Read>(
