@@ -365,11 +365,28 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
                     .await
             }
         };
+        // bash's job is its last command, so a signal that kills that command kills the
+        // job: `wait` reports it.
+        // A signal sent to the job itself kills it the same way.
+        let killed = cloned_shell
+            .take_held_killed_command()
+            .map(|command| command.killed)
+            .or_else(|| {
+                let status = cloned_shell.background_job_killed_status()?;
+                Some(crate::results::KilledBy {
+                    signal: i32::from(status) - 128,
+                    core_dumped: false,
+                    pid: None,
+                })
+            });
         let result = cloned_shell
             .run_subshell_exit_trap(&cloned_params, result)
             .await;
         task_background_pid.end();
-        Ok(cloned_shell.end_subshell(result, || cloned_params.try_stderr(&cloned_shell)))
+        let mut ended =
+            cloned_shell.end_subshell(result, || cloned_params.try_stderr(&cloned_shell));
+        ended.killed_by = killed.map(Box::new);
+        Ok(ended)
     });
 
     shell.jobs_mut().add_as_current(
@@ -453,6 +470,11 @@ impl Execute for ast::Pipeline {
         shell: &mut Shell<impl extensions::ShellExtensions>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
+        // A command a signal killed was not the shell's last after all: report it now.
+        if let Some(killed) = shell.take_held_killed_command() {
+            let _ = shell.report_killed_command(&mut params.stderr(shell), &killed);
+        }
+
         // Capture current timing if so requested.
         let stopwatch = self
             .timed
@@ -696,6 +718,54 @@ async fn spawn_pipeline_processes(
     Ok(spawn_results)
 }
 
+/// Whether a pipeline of one command, which a signal killed, may be the last thing its
+/// shell runs. bash replaces itself with such a command instead of starting it: a
+/// simple command with no redirections, last in a `-c` string or in a subshell, not
+/// inside a compound command, a function, an `eval` or a sourced file, and not where
+/// its status is tested. Whether more follows shows when the shell runs on.
+fn may_be_last_command(
+    pipeline: &ast::Pipeline,
+    shell: &Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> bool {
+    let [ast::Command::Simple(command)] = pipeline.seq.as_slice() else {
+        return false;
+    };
+    let redirects = |items: &Option<ast::CommandPrefix>| {
+        items.as_ref().is_some_and(|items| {
+            items
+                .0
+                .iter()
+                .any(|item| matches!(item, ast::CommandPrefixOrSuffixItem::IoRedirect(_)))
+        })
+    };
+    let has_redirections = redirects(&command.prefix)
+        || command.suffix.as_ref().is_some_and(|items| {
+            items
+                .0
+                .iter()
+                .any(|item| matches!(item, ast::CommandPrefixOrSuffixItem::IoRedirect(_)))
+        });
+    // Redirections keep only the shell itself from being replaced, not a subshell.
+    if (has_redirections && !shell.is_subshell())
+        || pipeline.bang
+        || pipeline.timed.is_some()
+        || params.suppress_errexit
+        || shell.compound_depth() > 0
+    {
+        return false;
+    }
+    // A subshell ends with its last command wherever it is; the shell itself only at
+    // the end of a command string.
+    shell.is_subshell()
+        || (shell.options().command_string_mode
+            && shell.nested_eval_depth() == 0
+            && shell
+                .call_stack()
+                .current_frame()
+                .is_some_and(|frame| frame.frame_type.is_command_string()))
+}
+
 async fn wait_for_pipeline_processes_and_update_status(
     pipeline: &ast::Pipeline,
     mut process_spawn_results: VecDeque<ExecutionSpawnResult>,
@@ -708,6 +778,15 @@ async fn wait_for_pipeline_processes_and_update_status(
 
     // Clear our the pipeline status so we can start filling it out.
     shell.last_pipeline_statuses_mut().clear();
+
+    // bash reports the signal that kills a command on its own: a program it started, or
+    // a subshell that ended as its last command did.
+    let reports_kill = process_spawn_results.len() == 1
+        && match (pipeline.seq.as_slice(), process_spawn_results.front()) {
+            ([_], Some(ExecutionSpawnResult::StartedProcess(_))) => true,
+            ([ast::Command::Compound(ast::CompoundCommand::Subshell(_), _)], _) => true,
+            _ => false,
+        };
 
     while let Some(child) = process_spawn_results.pop_front() {
         let wait_result = if !stopped_children.is_empty() {
@@ -745,6 +824,39 @@ async fn wait_for_pipeline_processes_and_update_status(
     if shell.options().return_last_failure_from_pipeline {
         if let Some(failure_exit_code) = last_failure_exit_code {
             result.exit_code = failure_exit_code;
+        }
+    }
+
+    // What killed a command stops here: it is reported, held back or dropped. bash
+    // reports none inside a command substitution.
+    // A command that died because its shell was being stopped, by a signal to the job
+    // it runs in or by the host, is not news either.
+    if let Some(killed) = result.killed_by.take()
+        && reports_kill
+        && shell.substitution_depth() == 0
+        && shell.background_job_killed_status().is_none()
+        && !shell.is_policy_aborted()
+    {
+        let (source_name, line) = shell.error_location();
+        // The command as bash prints it: without `!`, and on one line.
+        let text = pipeline
+            .seq
+            .first()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+            .replace(";\n", "; ")
+            .replace('\n', "; ");
+        let command = crate::results::KilledCommand {
+            killed: *killed,
+            command: text,
+            source_name,
+            line,
+            replaced_shell: false,
+        };
+        if may_be_last_command(pipeline, shell, params) {
+            shell.hold_killed_command(command);
+        } else {
+            let _ = shell.report_killed_command(&mut params.stderr(shell), &command);
         }
     }
 
@@ -868,6 +980,30 @@ impl Execute for ast::CompoundCommand {
         shell: &mut Shell<impl extensions::ShellExtensions>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
+        shell.enter_compound_command();
+        let result = self.execute_body(shell, params).await;
+        shell.leave_compound_command();
+        result
+    }
+}
+
+/// What a compound command does, apart from being counted as one.
+#[async_trait::async_trait]
+trait ExecuteBody {
+    async fn execute_body(
+        &self,
+        shell: &mut Shell<impl extensions::ShellExtensions>,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error>;
+}
+
+#[async_trait::async_trait]
+impl ExecuteBody for ast::CompoundCommand {
+    async fn execute_body(
+        &self,
+        shell: &mut Shell<impl extensions::ShellExtensions>,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
         match self {
             Self::BraceGroup(ast::BraceGroupCommand { list, .. }) => {
                 list.execute(shell, params).await
@@ -881,6 +1017,9 @@ impl Execute for ast::CompoundCommand {
                 // from propagating to the parent shell — EXCEPT PolicyAborted, which
                 // must terminate the entire shell invocation immediately (PR-04).
                 let result = list.execute(&mut subshell, params).await;
+                // bash's subshell replaces itself with its last command, so a signal that
+                // kills that command kills the subshell: the shell reports the subshell.
+                let killed_last = subshell.take_held_killed_command();
                 let result = Box::pin(subshell.run_subshell_exit_trap(params, result)).await;
                 if shell.is_policy_aborted()
                     || matches!(
@@ -894,7 +1033,9 @@ impl Execute for ast::CompoundCommand {
                     )
                     .into());
                 }
-                Ok(shell.end_subshell(result, || Some(params.stderr(shell))))
+                let mut ended = shell.end_subshell(result, || Some(params.stderr(shell)));
+                ended.killed_by = killed_last.map(|command| Box::new(command.killed));
+                Ok(ended)
             }
             Self::ForClause(f) => {
                 shell.enter_loop();

@@ -626,6 +626,10 @@ impl<'a> Reader<'a> {
     fn redirection(&mut self) -> Read {
         let here_document = matches!(self.next(), Next::Operator("<<" | "<<-"));
         self.advance();
+        // An input that ends at `<<` may go on with the tag: the parser says how it ends.
+        if here_document && matches!(self.next(), Next::Newline | Next::End) {
+            return Err(Stop::Unknown);
+        }
         if matches!(self.next(), Next::Operator("<" | ">"))
             && self.at(self.position + 1) == Next::Operator("(")
             && self.touches_previous(self.position + 1)
@@ -782,6 +786,7 @@ mod tests {
             "if a; then b; elif c; then d; else e; fi | cat && ! time -p g",
             "[[ a == b && ( c < d ) ]] || (( 1 + 2 ))",
             "echo 'unterminated",
+            "cat <<",
             "cat <\\\n",
             "case x in\n  a | \\\n",
         ];

@@ -57,6 +57,22 @@ pub trait ErrorFormatter: Clone + Default + Send + Sync + 'static {
         std::format!("error: {error:#}\n")
     }
 
+    /// Formats the report of a command that a signal killed, as bash reports one with
+    /// `Killed` or `Segmentation fault`. Empty by default: nothing is reported.
+    ///
+    /// # Arguments
+    ///
+    /// * `command` - The command and how it was killed.
+    /// * `shell` - The shell that ran the command.
+    fn format_killed_command(
+        &self,
+        command: &crate::results::KilledCommand,
+        shell: &Shell<impl extensions::ShellExtensions>,
+    ) -> String {
+        let _ = (command, shell);
+        String::new()
+    }
+
     /// Returns the text that goes before an error message a builtin writes itself,
     /// such as the shell's name and the line of the failing command. Empty by default.
     ///

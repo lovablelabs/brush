@@ -1568,7 +1568,15 @@ impl Display for IoRedirect {
                     write!(f, "{fd_num}")?;
                 }
 
-                write!(f, "{kind} {target}")?;
+                // As bash writes them: `2>&1`, and `> file` with a space.
+                if matches!(
+                    kind,
+                    IoFileRedirectKind::DuplicateInput | IoFileRedirectKind::DuplicateOutput
+                ) {
+                    write!(f, "{kind}{target}")?;
+                } else {
+                    write!(f, "{kind} {target}")?;
+                }
             }
             Self::NamedFile(name, kind, target) => {
                 write!(f, "{{{name}}}{kind} {target}")?;

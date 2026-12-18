@@ -593,6 +593,7 @@ impl Error {
         results::ExecutionResult {
             next_control_flow,
             exit_code,
+            killed_by: None,
         }
     }
 }

@@ -65,7 +65,10 @@ pub use error::{BuiltinError, Error, ErrorKind};
 pub use extensions::ShellExtensions;
 pub use interp::{ExecutionParameters, ProcessGroupPolicy};
 pub use parser::{SourcePosition, SourcePositionOffset, SourceSpan};
-pub use results::{ExecutionControlFlow, ExecutionExitCode, ExecutionResult, ExecutionSpawnResult};
+pub use results::{
+    ExecutionControlFlow, ExecutionExitCode, ExecutionResult, ExecutionSpawnResult, KilledBy,
+    KilledCommand,
+};
 pub use shell::{
     CreateOptions, ProfileLoadBehavior, RcLoadBehavior, SavedCommandStatus, Shell, ShellBuilder,
     ShellBuilderState, ShellFd, ShellState,

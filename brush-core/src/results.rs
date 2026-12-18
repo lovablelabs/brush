@@ -13,6 +13,37 @@ pub struct ExecutionResult {
     pub next_control_flow: ExecutionControlFlow,
     /// The exit code resulting from execution.
     pub exit_code: ExecutionExitCode,
+    /// Set for a process that a signal killed. Boxed, as it is rare and results are
+    /// held in many futures.
+    pub killed_by: Option<Box<KilledBy>>,
+}
+
+/// How a signal killed a process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KilledBy {
+    /// The signal's number.
+    pub signal: i32,
+    /// Whether the process left a core dump.
+    pub core_dumped: bool,
+    /// The process's ID, when known.
+    pub pid: Option<i32>,
+}
+
+/// A command that a signal killed, with what a shell says about it: where it ran and
+/// what it was.
+#[derive(Clone, Debug)]
+pub struct KilledCommand {
+    /// How the signal killed it.
+    pub killed: KilledBy,
+    /// The command's text.
+    pub command: String,
+    /// The name errors are reported under where the command ran.
+    pub source_name: String,
+    /// The line of the command.
+    pub line: Option<usize>,
+    /// Whether the command took the shell's place through `exec`: the shell then ends
+    /// as the command ended, whatever else is set.
+    pub replaced_shell: bool,
 }
 
 impl ExecutionResult {
@@ -42,6 +73,7 @@ impl ExecutionResult {
         Self {
             next_control_flow: ExecutionControlFlow::Normal,
             exit_code: ExecutionExitCode::Success,
+            killed_by: None,
         }
     }
 
@@ -50,6 +82,7 @@ impl ExecutionResult {
         Self {
             next_control_flow: ExecutionControlFlow::Normal,
             exit_code: ExecutionExitCode::GeneralError,
+            killed_by: None,
         }
     }
 
@@ -101,6 +134,7 @@ impl From<ExecutionExitCode> for ExecutionResult {
         Self {
             next_control_flow: ExecutionControlFlow::Normal,
             exit_code,
+            killed_by: None,
         }
     }
 }
@@ -125,7 +159,13 @@ impl From<std::process::Output> for ExecutionResult {
         #[cfg(unix)] // ast-grep-ignore: platform-cfg-outside-sys
         if let Some(signal) = output.status.signal() {
             #[expect(clippy::cast_sign_loss)]
-            return Self::new((signal & 0xFF) as u8 + 128);
+            let mut result = Self::new((signal & 0xFF) as u8 + 128);
+            result.killed_by = Some(Box::new(KilledBy {
+                signal,
+                core_dumped: output.status.core_dumped(),
+                pid: None,
+            }));
+            return result;
         }
 
         tracing::error!("unhandled process exit");

@@ -88,6 +88,24 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         Ok(())
     }
 
+    /// Reports a command that a signal killed, as the shell's error formatter words it.
+    ///
+    /// # Arguments
+    ///
+    /// * `file` - Where to write the report: the shell's standard error.
+    /// * `command` - The command and how it was killed.
+    pub fn report_killed_command(
+        &self,
+        file: &mut impl std::io::Write,
+        command: &crate::results::KilledCommand,
+    ) -> Result<(), error::Error> {
+        use crate::extensions::ErrorFormatter as _;
+        let str = self.error_formatter.format_killed_command(command, self);
+        write!(file, "{str}")?;
+
+        Ok(())
+    }
+
     /// Returns the text that goes before an error message a builtin writes itself.
     /// The shell's error formatter decides it.
     pub fn error_prolog(&self) -> String {

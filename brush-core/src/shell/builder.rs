@@ -284,6 +284,8 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             execution_guard: None,
             nested_eval_depth: 0,
             loop_depth: 0,
+            compound_depth: 0,
+            held_killed_command: None,
             substitution_depth: 0,
             own_background_pid: None,
             last_background_pid: None,

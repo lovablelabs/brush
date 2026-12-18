@@ -174,6 +174,17 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     #[cfg_attr(feature = "serde", serde(skip))]
     loop_depth: usize,
 
+    /// How many compound commands this shell is running, one inside the other, since it
+    /// started or was cloned.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    compound_depth: usize,
+
+    /// A command a signal killed that may be the last this shell runs: bash replaces
+    /// itself with such a command, so it says nothing about it and ends as it ends.
+    /// The next command the shell runs shows that it was not the last, and reports it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    held_killed_command: Option<crate::results::KilledCommand>,
+
     /// How many command and process substitutions this shell is nested in; `set -x`
     /// repeats the first character of `PS4` once for each.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -238,6 +249,9 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             execution_guard: self.execution_guard.clone(),
             nested_eval_depth: self.nested_eval_depth,
             loop_depth: self.loop_depth,
+            // A shell of its own counts its own compound commands and last command.
+            compound_depth: 0,
+            held_killed_command: None,
             substitution_depth: self.substitution_depth,
             own_background_pid: self.own_background_pid.clone(),
             last_background_pid: self.last_background_pid.clone(),
@@ -849,6 +863,37 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// `continue` do nothing outside a loop.
     pub const fn loop_depth(&self) -> usize {
         self.loop_depth
+    }
+
+    /// Returns how many compound commands this shell is running, one inside the other.
+    pub(crate) const fn compound_depth(&self) -> usize {
+        self.compound_depth
+    }
+
+    pub(crate) const fn enter_compound_command(&mut self) {
+        self.compound_depth += 1;
+    }
+
+    pub(crate) const fn leave_compound_command(&mut self) {
+        self.compound_depth = self.compound_depth.saturating_sub(1);
+    }
+
+    /// Holds back the report of a command a signal killed, which may be the shell's last.
+    pub fn hold_killed_command(&mut self, command: crate::results::KilledCommand) {
+        self.held_killed_command = Some(command);
+    }
+
+    /// Takes the command a signal killed that the shell held back because nothing ran
+    /// after it. A shell that bash would have replaced with that command ends as the
+    /// command ended; any other reports it with [`Self::report_killed_command`].
+    pub fn take_held_killed_command(&mut self) -> Option<crate::results::KilledCommand> {
+        self.held_killed_command.take()
+    }
+
+    /// Returns whether any trap is set, be it for a signal or for `EXIT`, `ERR`,
+    /// `DEBUG` or `RETURN`.
+    pub fn has_traps(&self) -> bool {
+        self.traps.iter_handlers().next().is_some()
     }
 
     pub(crate) const fn enter_loop(&mut self) {

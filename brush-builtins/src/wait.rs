@@ -62,6 +62,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
                         // Take the job's status, but not its control flow: an `exit` in a
                         // background job ends only that job.
                         result = job.wait().await?.exit_code.into();
+                        let killed = killed_job(job);
+                        report_killed_jobs(&context, killed);
                     } else {
                         writeln!(
                             context.stderr(),
@@ -77,6 +79,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
                     let jobs = context.shell.jobs_mut();
                     if let Some(job) = jobs.job_with_pid(pid) {
                         result = job.wait().await?.exit_code.into();
+                        let killed = killed_job(job);
+                        report_killed_jobs(&context, killed);
                     } else if let Some(exit_code) = jobs.finished_exit_code(pid) {
                         result = exit_code.into();
                     } else {
@@ -103,7 +107,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
             context.shell.jobs_mut().forget_collected();
         } else {
             // Wait for all jobs.
-            let jobs = context.shell.jobs_mut().wait_all().await?;
+            let mut jobs = context.shell.jobs_mut().wait_all().await?;
+            let killed: Vec<_> = jobs.iter_mut().filter_map(killed_job).collect();
+            report_killed_jobs(&context, killed);
 
             if context.shell.options().enable_job_control {
                 for job in jobs {
@@ -113,5 +119,45 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
         }
 
         Ok(result)
+    }
+}
+
+/// Takes how a signal killed a job that has ended, with the job's command, to report
+/// once. bash says nothing of `SIGTERM`, `SIGINT` and `SIGPIPE` here.
+fn killed_job(job: &mut brush_core::jobs::Job) -> Option<(brush_core::KilledBy, String)> {
+    let mut killed = job.killed_by.take()?;
+    // A job a signal was sent to is known by its own process ID.
+    if killed.pid.is_none() {
+        killed.pid = job.representative_pid();
+    }
+    let command = job
+        .command_line
+        .trim_end()
+        .trim_end_matches('&')
+        .trim_end()
+        .to_owned();
+    (killed.signal != SIGTERM).then_some((killed, command))
+}
+
+/// The number of `SIGTERM`, which is the same on every platform.
+const SIGTERM: i32 = 15;
+
+/// Reports the jobs that a signal killed, as bash does when `wait` collects them.
+fn report_killed_jobs<SE: brush_core::ShellExtensions>(
+    context: &brush_core::ExecutionContext<'_, SE>,
+    killed: impl IntoIterator<Item = (brush_core::KilledBy, String)>,
+) {
+    for (killed, command) in killed {
+        let (source_name, line) = context.shell.error_location();
+        let report = brush_core::KilledCommand {
+            killed,
+            command,
+            source_name,
+            line,
+            replaced_shell: false,
+        };
+        let _ = context
+            .shell
+            .report_killed_command(&mut context.stderr(), &report);
     }
 }

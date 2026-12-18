@@ -563,6 +563,9 @@ pub struct Job {
 
     /// The exit code of the job, once a wait for it has completed.
     completed: Option<ExecutionExitCode>,
+
+    /// How a signal killed the job, until `wait` has reported it.
+    pub killed_by: Option<crate::results::KilledBy>,
 }
 
 impl Display for Job {
@@ -597,6 +600,7 @@ impl Job {
             state,
             background_pid: None,
             completed: None,
+            killed_by: None,
         }
     }
 
@@ -666,6 +670,7 @@ impl Job {
             state: self.state.clone(),
             background_pid,
             completed: None,
+            killed_by: self.killed_by,
         }
     }
 
@@ -743,6 +748,7 @@ impl Job {
 
         self.state = JobState::Done;
         self.completed = Some(result.exit_code);
+        self.killed_by = result.killed_by.as_deref().copied();
 
         Ok(result)
     }

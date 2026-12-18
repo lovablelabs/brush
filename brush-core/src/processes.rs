@@ -140,7 +140,10 @@ impl ChildProcess {
         loop {
             tokio::select! {
                 output = self.exec_future.get_mut().unwrap_or_else(PoisonError::into_inner) => {
-                    let exec_res = output?;
+                    let mut exec_res = output?;
+                    if let Some(killed) = exec_res.killed_by.as_mut() {
+                        killed.pid = self.pid;
+                    }
                     self.notify_completed(&exec_res);
                     break Ok(ProcessWaitResult::Completed(exec_res))
                 },

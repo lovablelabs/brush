@@ -159,6 +159,19 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
                             .await?
                             .into();
                     res.next_control_flow = brush_core::ExecutionControlFlow::ExitShell;
+                    // The command stands for the shell: a signal that killed it ends the
+                    // shell the same way.
+                    if let Some(killed) = res.killed_by.take() {
+                        context
+                            .shell
+                            .hold_killed_command(brush_core::KilledCommand {
+                                killed: *killed,
+                                command: String::new(),
+                                source_name: String::new(),
+                                line: None,
+                                replaced_shell: true,
+                            });
+                    }
                     return Ok(res);
                 }
                 brush_core::guard::GuardExecPlan::NestedShell {
