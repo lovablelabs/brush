@@ -113,7 +113,6 @@ cases:
       echo "status: $?"
 
   - name: "wait %job for a job killed before it"
-    known_failure: true # TODO(signals): a job's shell code isn't a process to wait for or signal
     stdin: |
       n=0; while [ "$n" -lt 20 ]; do sleep 0.1; n=$((n + 1)); done &
       kill %1

@@ -401,6 +401,28 @@ fn start_pipeline_stage<SE: extensions::ShellExtensions>(
     (task, next_start)
 }
 
+/// Returns whether bash runs the list as programs in the places of the processes it forks
+/// for it: every command is a simple one that names no function and no builtin.
+pub(crate) fn is_one_program(
+    ao_list: &ast::AndOrList,
+    shell: &Shell<impl extensions::ShellExtensions>,
+) -> bool {
+    ao_list.additional.is_empty()
+        && ao_list.first.seq.iter().all(|command| {
+            let ast::Command::Simple(simple) = command else {
+                return false;
+            };
+            simple.word_or_name.as_ref().is_some_and(|name| {
+                let name = name.flatten();
+                shell.funcs().get(name.as_str()).is_none()
+                    && !shell
+                        .builtins()
+                        .get(name.as_str())
+                        .is_some_and(crate::builtins::Registration::is_enabled)
+            })
+        })
+}
+
 fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
     ao_list: &ast::AndOrList,
     shell: &mut Shell<SE>,
@@ -431,8 +453,13 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
     // The job starts when this shell is past where a forked child would be running.
     let start = shell.start_order().hold_job(cloned_shell.start_order());
 
+    // bash runs a job that is one program in the job's own process, and the program takes
+    // the job's signals. Any other job is a shell, which a signal ends at once.
+    let job_is_shell = !is_one_program(ao_list, shell);
+    let killed_job = background_pid.clone();
+
     // The job runs in a shell of its own, so only its status leaves it.
-    let join_handle = shell.task_spawner().spawn(async move {
+    let body = shell.task_spawner().spawn(async move {
         start.opened().await;
         // A signal may have ended the job before it ran anything.
         let result = match cloned_shell.background_job_killed_status() {
@@ -466,6 +493,27 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
             cloned_shell.end_subshell(result, || cloned_params.try_stderr(&cloned_shell));
         ended.killed_by = killed.map(Box::new);
         Ok(ended)
+    });
+
+    // A signal ends a job's shell whatever the shell is waiting for. What it was doing
+    // goes on unseen and stops before its next command.
+    let join_handle = shell.task_spawner().spawn(async move {
+        if !job_is_shell {
+            return body.await?;
+        }
+        tokio::select! {
+            ended = body => ended?,
+            status = killed_job.killed() => {
+                killed_job.end();
+                let mut ended = ExecutionResult::new(status);
+                ended.killed_by = Some(Box::new(crate::results::KilledBy {
+                    signal: i32::from(status) - 128,
+                    core_dumped: false,
+                    pid: None,
+                }));
+                Ok(ended)
+            }
+        }
     });
 
     shell.jobs_mut().add_as_current(

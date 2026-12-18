@@ -227,3 +227,28 @@ cases:
       { echo text > /nonexistent-dir/out; } 2>/dev/null &
       wait "$!"
       echo "failed redirect: $?"
+
+  # bash's job is a subshell here, which the signal ends whatever it waits for.
+  - name: "Kill a job that waits for a job of its own"
+    stdin: |
+      { sleep 2 & wait; echo never; } &
+      sleep 0.2
+      kill %1
+      wait %1
+      echo "status: $?"
+
+  - name: "Kill a subshell job that waits by process ID"
+    stdin: |
+      (sleep 2 & wait $!; echo never) &
+      sleep 0.2
+      kill %1
+      wait %1
+      echo "status: $?"
+
+  - name: "Kill a job that reads from a process substitution"
+    stdin: |
+      { read x < <(sleep 2); echo never; } &
+      sleep 0.2
+      kill %1
+      wait %1
+      echo "status: $?"

@@ -164,12 +164,17 @@ pub trait ExecutionGuard: Send + Sync {
 
     /// Execute a nested `$SHELL` or shimmed `sh`/`bash` invocation in-process
     /// under the parent's sealed monitor (ADR 0022).
+    ///
+    /// `job` is the background job the invoking shell runs, if any. The nested shell
+    /// joins it with [`crate::Shell::join_background_job`], so a signal sent to the job
+    /// reaches what the nested shell runs and ends the nested shell.
     fn run_nested_shell(
         &self,
         argv: &[String],
         cwd: &Path,
         env: &BTreeMap<String, String>,
         stdin_bytes: Vec<u8>,
+        job: Option<crate::jobs::BackgroundPid>,
     ) -> Result<NestedShellOutcome, GuardError>;
 
     /// Track a spawned child process group ID for cleanup on `DenyAbort`.

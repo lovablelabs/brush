@@ -100,10 +100,13 @@ pub struct BackgroundPid {
     recent_processes: Arc<std::sync::Mutex<VecDeque<sys::process::ProcessId>>>,
     /// The number of a signal sent to the job that ends a process, or 0. The job's shell
     /// stops before its next command, as the subshell of the job would in bash.
-    killed_by: Arc<AtomicI32>,
+    killed_by: Arc<watch::Sender<i32>>,
     /// Whether the job ended.
     ended: Arc<std::sync::atomic::AtomicBool>,
 }
+
+/// How many removed jobs a shell remembers the exit codes of, by job ID.
+const REMEMBERED_FINISHED_JOBS: usize = 64;
 
 /// How many of the processes a job started last it keeps for a signal to reach.
 const RECENT_PROCESSES: usize = 32;
@@ -113,15 +116,18 @@ impl BackgroundPid {
     pub(crate) fn record(&self, pid: sys::process::ProcessId) {
         self.settle(BackgroundPidState::Started(pid));
         self.started.send_replace(true);
-        if let Ok(mut recent) = self.recent_processes.lock() {
-            if recent.len() == RECENT_PROCESSES {
-                recent.pop_front();
-            }
-            recent.push_back(pid);
+        // Held until the signal is read, so that one sent meanwhile misses no process.
+        let mut recent = self
+            .recent_processes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if recent.len() == RECENT_PROCESSES {
+            recent.pop_front();
         }
+        recent.push_back(pid);
 
         // A signal that ends the job may have come before this process started.
-        let signal = self.killed_by.load(Ordering::Acquire);
+        let signal = *self.killed_by.borrow();
         if signal > 0
             && let Ok(signal) = traps::TrapSignal::try_from(signal)
         {
@@ -142,9 +148,17 @@ impl BackgroundPid {
     }
 
     /// Returns the exit status of a job that a signal ended, once one was sent to it.
-    pub(crate) fn killed_status(&self) -> Option<u8> {
-        let signal = self.killed_by.load(Ordering::Acquire);
+    pub fn killed_status(&self) -> Option<u8> {
+        let signal = *self.killed_by.borrow();
         (signal > 0).then(|| 128u8.wrapping_add(u8::try_from(signal).unwrap_or(0)))
+    }
+
+    /// Waits until a signal that ends a process is sent to the job, and returns the exit
+    /// status the job ends with.
+    pub(crate) async fn killed(&self) -> u8 {
+        let mut killed_by = self.killed_by.subscribe();
+        let _ = killed_by.wait_for(|signal| *signal > 0).await;
+        self.killed_status().unwrap_or(128)
     }
 
     /// Sends `signal` to the job: to the processes it runs now, and, if the signal ends a
@@ -156,18 +170,18 @@ impl BackgroundPid {
         if self.has_ended() {
             return Err(error::ErrorKind::NoSuchProcess.into());
         }
-        let recent: Vec<_> = self
+        // Held from the note of the signal on, so that a process recorded meanwhile gets it.
+        let recent = self
             .recent_processes
             .lock()
-            .map(|recent| recent.iter().copied().collect())
-            .unwrap_or_default();
-        for pid in recent {
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(number) = sys::signal::ends_process_by_default(signal) {
+            self.killed_by.send_replace(number);
+        }
+        for pid in recent.iter().copied() {
             if sys::signal::is_own_child(pid) {
                 let _ = sys::signal::kill_process(pid, signal);
             }
-        }
-        if let Some(number) = sys::signal::ends_process_by_default(signal) {
-            self.killed_by.store(number, Ordering::Release);
         }
         Ok(())
     }
@@ -236,6 +250,10 @@ pub struct JobManager {
 
     /// The exit codes of removed jobs, by the process ID that stood for each.
     finished: Vec<(sys::process::ProcessId, ExecutionExitCode)>,
+
+    /// The exit codes of the jobs removed last, by job ID, for a `wait %N` that comes after
+    /// the shell noticed the job's end.
+    finished_jobs: Vec<(usize, ExecutionExitCode)>,
 
     /// In a subshell: copies of the jobs of the shell it came from, for `jobs` to list.
     inherited: Vec<Job>,
@@ -436,11 +454,26 @@ impl JobManager {
             .find_map(|(finished_pid, code)| (*finished_pid == pid).then_some(*code))
     }
 
+    /// Takes the exit code of a removed job that the given job spec (`%N`) named: the
+    /// shell noticed that the job ended before the script waited for it.
+    pub fn take_finished_job(&mut self, job_spec: &str) -> Option<ExecutionExitCode> {
+        let id = job_spec.strip_prefix('%')?.parse::<usize>().ok()?;
+        let index = self
+            .finished_jobs
+            .iter()
+            .rposition(|(finished_id, _)| *finished_id == id)?;
+        Some(self.finished_jobs.remove(index).1)
+    }
+
     fn remove_finished(&mut self, index: usize, exit_code: ExecutionExitCode) -> Job {
         let job = self.jobs.remove(index);
         if let Some(pid) = job.representative_pid() {
             self.finished.push((pid, exit_code));
         }
+        if self.finished_jobs.len() == REMEMBERED_FINISHED_JOBS {
+            self.finished_jobs.remove(0);
+        }
+        self.finished_jobs.push((job.id, exit_code));
         job
     }
 

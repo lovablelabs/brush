@@ -64,6 +64,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
                         result = job.wait().await?.exit_code.into();
                         let killed = killed_job(job);
                         report_killed_jobs(&context, killed);
+                    } else if let Some(exit_code) = context.shell.jobs_mut().take_finished_job(id) {
+                        result = exit_code.into();
                     } else {
                         writeln!(
                             context.stderr(),

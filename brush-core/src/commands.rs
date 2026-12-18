@@ -913,7 +913,8 @@ pub(crate) fn execute_external_command(
                         let _ = stdin_file.read_to_end(&mut stdin_bytes);
                     }
                 }
-                match guard.run_nested_shell(&argv, &cwd, &env, stdin_bytes) {
+                let job = context.shell.background_job();
+                match guard.run_nested_shell(&argv, &cwd, &env, stdin_bytes, job) {
                     Ok(nested) => {
                         let duration_us =
                             u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);

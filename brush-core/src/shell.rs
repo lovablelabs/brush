@@ -893,6 +893,38 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         }
     }
 
+    /// Returns whether bash would replace itself with the script: it is one simple command
+    /// that names no function and no builtin, so a signal for the shell is the program's.
+    pub fn script_is_one_program(&self, script: &str) -> bool {
+        let Ok(program) = self.parse_string(script) else {
+            return false;
+        };
+        match program.complete_commands.as_slice() {
+            [brush_parser::ast::CompoundList(items)] => match items.as_slice() {
+                [
+                    brush_parser::ast::CompoundListItem(
+                        list,
+                        brush_parser::ast::SeparatorOperator::Sequence,
+                    ),
+                ] => crate::interp::is_one_program(list, self),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Returns the background job this shell runs, if it runs one.
+    pub fn background_job(&self) -> Option<jobs::BackgroundPid> {
+        self.own_background_pid.clone()
+    }
+
+    /// Makes this shell part of the given background job, as a shell that the job's shell
+    /// runs in its place is: a signal sent to the job reaches the processes this shell
+    /// starts, and ends this shell before its next command.
+    pub fn join_background_job(&mut self, job: jobs::BackgroundPid) {
+        self.own_background_pid = Some(job);
+    }
+
     /// Makes this shell the shell of a background job with the given process ID record.
     pub(crate) fn set_own_background_pid(&mut self, pid: jobs::BackgroundPid) {
         self.own_background_pid = Some(pid);
