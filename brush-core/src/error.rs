@@ -62,6 +62,22 @@ pub enum ErrorKind {
     #[error("expansion error: {0}")]
     CheckedExpansionError(String),
 
+    /// A `${parameter:?word}` expansion found the parameter null or unset.
+    #[error("expansion error: {0}")]
+    ParameterNullOrUnset(String),
+
+    /// A condition worth reporting that doesn't fail the command.
+    #[error("warning: {0}")]
+    Warning(String),
+
+    /// A redirection's target expanded to no word or to more than one.
+    #[error("{0}: ambiguous redirect")]
+    AmbiguousRedirect(String),
+
+    /// A `test` or `[` command's arguments don't form an expression.
+    #[error("{0}")]
+    TestCommandUsage(String),
+
     /// A reference was made to an unknown shell function.
     #[error("function not found: {0}")]
     FunctionNotFound(String),
@@ -252,6 +268,14 @@ pub enum ErrorKind {
     #[error("printf: {0}")]
     PrintfInvalidUsage(String),
 
+    /// An assignment names a readonly variable.
+    #[error("{0}: readonly variable")]
+    ReadonlyVariableNamed(String),
+
+    /// A `printf` format has a conversion that doesn't exist.
+    #[error("`{0}': invalid format character")]
+    PrintfInvalidFormatCharacter(char),
+
     /// Interrupted
     #[error("interrupted")]
     Interrupted,
@@ -380,6 +404,7 @@ impl From<&ErrorKind> for results::ExecutionExitCode {
             ErrorKind::ParseError(..) => Self::InvalidUsage,
             ErrorKind::FunctionParseError(..) => Self::InvalidUsage,
             ErrorKind::TestCommandParseError(..) => Self::InvalidUsage,
+            ErrorKind::TestCommandUsage(..) => Self::InvalidUsage,
             ErrorKind::IntegerExpressionExpected(..) => Self::InvalidUsage,
             ErrorKind::FailedToExecuteCommand(..) => Self::CannotExecute,
             ErrorKind::FunctionNameShadowsSpecialBuiltin { .. } => Self::InvalidUsage,
@@ -486,7 +511,20 @@ impl Error {
         shell: &Shell<impl extensions::ShellExtensions>,
     ) -> results::ExecutionResult {
         let next_control_flow = self.to_control_flow(shell);
-        let exit_code = results::ExecutionExitCode::from(&self);
+        // As in bash 5.3, a `-c` command string that a failed `${parameter:?word}` or an unset
+        // variable under `set -u` ends exits with status 127.
+        let ends_command_string = shell.options().command_string_mode
+            && !shell.is_subshell()
+            && matches!(
+                self.kind(),
+                ErrorKind::ParameterNullOrUnset(..) | ErrorKind::ExpandingUnsetVariable(..)
+            )
+            && matches!(next_control_flow, results::ExecutionControlFlow::ExitShell);
+        let exit_code = if ends_command_string {
+            results::ExecutionExitCode::NotFound
+        } else {
+            results::ExecutionExitCode::from(&self)
+        };
 
         results::ExecutionResult {
             next_control_flow,

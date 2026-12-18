@@ -27,7 +27,7 @@ pub(crate) struct CdCommand {
     /// By default it is the value of the HOME shell variable. If `TARGET_DIR` is "-", it is
     /// converted to $OLDPWD.
     #[arg(positional)]
-    target_dir: Option<PathBuf>,
+    target_dirs: Vec<PathBuf>,
 }
 
 brush_winnow_args_adapter::impl_parse_args!(CdCommand);
@@ -44,8 +44,17 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
             return error::unimp("cd -@");
         }
 
+        if self.target_dirs.len() > 1 {
+            writeln!(
+                context.stderr(),
+                "{}: too many arguments",
+                context.command_name
+            )?;
+            return Ok(ExecutionResult::new(2));
+        }
+
         let mut should_print = false;
-        let mut target_dir = if let Some(target_dir) = &self.target_dir {
+        let mut target_dir = if let Some(target_dir) = self.target_dirs.first() {
             // `cd -', equivalent to `cd $OLDPWD'
             if target_dir.as_os_str() == "-" {
                 should_print = true;
@@ -55,6 +64,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
                     writeln!(context.stderr(), "OLDPWD not set")?;
                     return Ok(ExecutionResult::general_error());
                 }
+            } else if target_dir.as_os_str().is_empty() {
+                writeln!(context.stderr(), "{}: null directory", context.command_name)?;
+                return Ok(ExecutionResult::general_error());
             } else {
                 // TODO(cd): remove clone, and use temporary lifetime extension after rust 1.75
                 target_dir.clone()

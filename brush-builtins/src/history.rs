@@ -108,7 +108,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HistoryCommand {
         if let Some(history) = context.shell.history_mut() {
             self.execute_with_history(history, &config, stdout, stderr)
         } else {
-            Err(brush_core::ErrorKind::HistoryNotEnabled.into())
+            // As in bash, a shell that keeps no history lists nothing and succeeds.
+            Ok(ExecutionResult::success())
         }
     }
 }

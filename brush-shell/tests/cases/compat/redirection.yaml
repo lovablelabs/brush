@@ -386,3 +386,15 @@ cases:
       count --file=<(:)
       count --file= <(:)
       echo --file=<(:) | sed 's/[0-9]*$/N/'
+
+  - name: "A redirection target that is no word or several words is ambiguous"
+    ignore_stderr: true
+    stdin: |
+      echo text > $unset_name
+      echo "unset: $?"
+      two="one two"
+      echo text > $two
+      echo "two words: $?"
+      echo text > ""
+      echo "empty: $?"
+      ls

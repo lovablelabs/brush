@@ -4,9 +4,9 @@ use crate::tokenizer;
 #[derive(thiserror::Error, Debug)]
 #[non_exhaustive]
 pub enum ParseError {
-    /// A parsing error occurred near the given position.
-    #[error("syntax error at line {} col {}", .0.line, .0.column)]
-    ParsingNear(crate::SourcePosition),
+    /// A parsing error occurred near the given position, at the given token.
+    #[error("syntax error near unexpected token `{}' at line {} col {}", .1, .0.line, .0.column)]
+    ParsingNear(crate::SourcePosition, String),
 
     /// A parsing error occurred at the end of the input.
     #[error("syntax error at end of input")]
@@ -34,7 +34,7 @@ pub mod miette {
         pub fn to_pretty_error(self, input: impl Into<String>) -> PrettyError {
             let input = input.into();
             let location = match self {
-                Self::ParsingNear(ref pos) => {
+                Self::ParsingNear(ref pos, _) => {
                     Some(SourceOffset::from_location(&input, pos.line, pos.column))
                 }
                 Self::Tokenizing { ref position, .. } => position
@@ -128,7 +128,11 @@ pub(crate) fn convert_peg_parse_error(
 
     if approx_token_index < tokens.len() {
         let token = &tokens[approx_token_index];
-        ParseError::ParsingNear((*token.location().start).clone())
+        let text = match token.to_str() {
+            "\n" => "newline",
+            text => text,
+        };
+        ParseError::ParsingNear((*token.location().start).clone(), text.to_owned())
     } else {
         ParseError::ParsingAtEndOfInput
     }

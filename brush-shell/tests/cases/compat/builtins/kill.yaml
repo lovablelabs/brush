@@ -39,7 +39,6 @@ cases:
       kill -s HUP -- $$
 
   - name: "kill -SIG -- pid"
-    known_failure: true # TODO(kill): `--` after -SIG is taken for a pid
     stdin: |
       kill -9 -- $$
 
@@ -168,7 +167,6 @@ cases:
       kill -s TERM -- -$dead; echo "e=$?"
 
   - name: "kill takes -N after a signal as a process group"
-    known_failure: true # TODO(kill): -N after a signal is taken for an invalid signal
     ignore_stderr: true
     stdin: |
       # Signal 0 checks this shell's own group without signaling it.
@@ -211,7 +209,6 @@ cases:
       kill -TERM -s 0 $$; echo "b=$?"
 
   - name: "kill takes -- after a signal"
-    known_failure: true # TODO(kill): `-9 --` takes `--` for a pid
     ignore_stderr: true
     stdin: |
       # An exited process's ID names no process or group, so nothing else is
@@ -250,3 +247,28 @@ cases:
     known_failure: true # TODO(kill): one signal a line, not bash's table
     stdin: |
       kill -l | head -n 1
+
+  - name: "kill signals every process it is given"
+    stdin: |
+      sleep 30 &
+      first=$!
+      sleep 30 &
+      second=$!
+      kill "$first" "$second"
+      wait "$first"
+      echo "first: $?"
+      wait "$second"
+      echo "second: $?"
+
+  - name: "kill succeeds if one of its processes was signaled"
+    ignore_stderr: true
+    stdin: |
+      sleep 30 &
+      pid=$!
+      kill -9 "$pid" 999999
+      echo "one alive: $?"
+      wait "$pid" 2>/dev/null
+      kill 999998 999999
+      echo "none alive: $?"
+      kill not-a-pid
+      echo "not a pid: $?"

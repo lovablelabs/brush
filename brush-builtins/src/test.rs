@@ -53,7 +53,16 @@ fn execute_test(
     params: &ExecutionParameters,
     args: &[String],
 ) -> Result<bool, brush_core::Error> {
-    let test_command =
-        brush_parser::test_command::parse(args).map_err(ErrorKind::TestCommandParseError)?;
+    let test_command = brush_parser::test_command::parse(args).map_err(|err| {
+        // As bash words it, by how many arguments there are.
+        match args {
+            [first, _] => ErrorKind::TestCommandUsage(format!("{first}: unary operator expected")),
+            [_, second, _] => {
+                ErrorKind::TestCommandUsage(format!("{second}: binary operator expected"))
+            }
+            [_, _, _, _, ..] => ErrorKind::TestCommandUsage("too many arguments".to_owned()),
+            _ => ErrorKind::TestCommandParseError(err),
+        }
+    })?;
     tests::eval_expr(&test_command, shell, params)
 }

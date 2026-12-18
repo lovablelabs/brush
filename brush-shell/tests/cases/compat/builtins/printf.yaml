@@ -533,3 +533,14 @@ cases:
       [[ -n $(printf --help 2>/dev/null) ]] && echo "help on stdout"
       printf -v x --help >/dev/null 2>&1; echo "after -v: rc=$?"
       printf -- --help; echo " after --: rc=$?"
+
+  - name: "printf writes the text before an invalid conversion"
+    ignore_stderr: true
+    stdin: |
+      printf 'plan=Pro%2B rest\n'
+      echo
+      echo "status: $?"
+      printf '%s and %z\n' first second
+      echo " status: $?"
+      printf -v var '%s-%y' text
+      echo "[$var] status: $?"

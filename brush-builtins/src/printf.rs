@@ -41,9 +41,10 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
         }
 
         if let Some(variable_name) = self.output_variables.last() {
-            // Format to a u8 vector.
+            // Format to a u8 vector. As in bash, what was formatted before an error is
+            // still assigned.
             let mut result: Vec<u8> = vec![];
-            format(self.format_and_args.as_slice(), &mut result)?;
+            let formatted = format(self.format_and_args.as_slice(), &mut result);
 
             // Convert to a string.
             let result_str = String::from_utf8(result).map_err(|_| {
@@ -58,6 +59,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
                 result_str,
             )
             .await?;
+            formatted?;
         } else {
             format(self.format_and_args.as_slice(), context.stdout())?;
             context.stdout().flush()?;
@@ -103,8 +105,9 @@ fn format_via_uucore(
         .map(|s| format::FormatArgument::Unparsed(s.into()))
         .collect();
 
-    // Parse format string once.
-    let format_items = parse_format_string(format_string)?;
+    // Parse format string once. As in bash, the text before an invalid conversion is still
+    // written, and then the conversion is reported.
+    let (format_items, invalid_conversion) = parse_format_string(format_string)?;
 
     // Wrap the format arguments.
     let mut format_args_wrapper = format::FormatArguments::new(&format_args);
@@ -158,12 +161,18 @@ fn format_via_uucore(
             format_args_wrapper.start_next_batch();
         }
 
-        if format_args.is_empty() {
+        if format_args.is_empty() || invalid_conversion.is_some() {
             break;
         }
     }
 
-    Ok(())
+    match invalid_conversion {
+        Some(conversion) => {
+            writer.flush()?;
+            Err(ErrorKind::PrintfInvalidFormatCharacter(conversion).into())
+        }
+        None => Ok(()),
+    }
 }
 
 fn quote_printf_q(s: &str) -> String {
@@ -178,7 +187,12 @@ fn quote_printf_q(s: &str) -> String {
 
 type ParsedFormatItem = (format::FormatItem<format::EscapedChar>, bool);
 
-fn parse_format_string(format_string: &str) -> Result<Vec<ParsedFormatItem>, brush_core::Error> {
+/// Parses a format string into its items, up to the first conversion that doesn't exist, which
+/// is returned with them.
+fn parse_format_string(
+    format_string: &str,
+) -> Result<(Vec<ParsedFormatItem>, Option<char>), brush_core::Error> {
+    let mut invalid_conversion = None;
     let format_items: Result<Vec<_>, _> = format::parse_spec_and_escape(format_string.as_bytes())
         .map(|result| match result {
             Ok(item @ format::FormatItem::Spec(format::Spec::QuotedString { .. })) => {
@@ -200,13 +214,20 @@ fn parse_format_string(format_string: &str) -> Result<Vec<ParsedFormatItem>, bru
             }
             Err(error) => Err(error),
         })
+        .map_while(|result| match result {
+            Err(format::FormatError::SpecError(spec, _)) => {
+                invalid_conversion = spec.last().map(|byte| char::from(*byte));
+                None
+            }
+            other => Some(other),
+        })
         .collect();
 
     // Observe any errors we encountered along the way.
     let format_items = format_items
         .map_err(|e| ErrorKind::PrintfInvalidUsage(format!("printf parsing error: {e}")))?;
 
-    Ok(format_items)
+    Ok((format_items, invalid_conversion))
 }
 
 #[cfg(test)]

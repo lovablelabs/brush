@@ -139,10 +139,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         opened_file
             .read_to_end(&mut script)
             .map_err(|e| error::ErrorKind::FailedSourcingFile(path.to_owned(), e))?;
-        let parse_result = self.parse(script.as_slice());
-        let before_error = match (&parse_result, std::str::from_utf8(&script)) {
-            (Err(_), Ok(script)) => self.parse_commands_before_syntax_error(script),
-            _ => None,
+        let (parse_result, before_error) = match std::str::from_utf8(&script) {
+            Ok(script) => {
+                let parse_result = self.parse_script(script, params);
+                let before_error = parse_result
+                    .is_err()
+                    .then(|| self.parse_commands_before_syntax_error(script))
+                    .flatten();
+                (parse_result, before_error)
+            }
+            Err(_) => (self.parse(script.as_slice()), None),
         };
 
         self.enter_nested_eval();
@@ -158,6 +164,30 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .await;
         self.exit_nested_eval();
         res
+    }
+
+    /// Parses a script. As in bash, a here-document that the input ends in is ended there,
+    /// with a warning.
+    fn parse_script(
+        &mut self,
+        script: &str,
+        params: &ExecutionParameters,
+    ) -> Result<brush_parser::ast::Program, brush_parser::ParseError> {
+        let parse_result = self.parse_string(script);
+        let Err(err) = &parse_result else {
+            return parse_result;
+        };
+        let Some((closed, warnings)) = close_open_here_documents(script, err) else {
+            return parse_result;
+        };
+        let Ok(program) = self.parse_string(closed) else {
+            return parse_result;
+        };
+        for warning in warnings {
+            let warning = error::Error::from(error::ErrorKind::Warning(warning));
+            let _ = self.display_error(&mut params.stderr(self), &warning);
+        }
+        Ok(program)
     }
 
     /// Returns the complete commands on the lines before a script's syntax error.
@@ -264,7 +294,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
         let command: String = command.into();
-        let parse_result = self.parse_string(command.as_str());
+        let parse_result = self.parse_script(&command, params);
         let before_error = parse_result
             .is_err()
             .then(|| self.parse_commands_before_syntax_error(&command))
@@ -408,4 +438,35 @@ fn ends_with_line_continuation(prefix: &str) -> bool {
     let line = prefix.strip_suffix('\n').unwrap_or(prefix);
     let backslashes = line.len() - line.trim_end_matches('\\').len();
     backslashes % 2 == 1
+}
+
+/// Returns `script` with the end tags added that its here-documents lack at the end of the
+/// input, and a warning for each.
+fn close_open_here_documents(
+    script: &str,
+    err: &brush_parser::ParseError,
+) -> Option<(String, Vec<String>)> {
+    let brush_parser::ParseError::Tokenizing {
+        inner: brush_parser::TokenizerError::UnterminatedHereDocuments(tags, positions),
+        ..
+    } = err
+    else {
+        return None;
+    };
+
+    let mut closed = script.to_owned();
+    if !closed.ends_with('\n') {
+        closed.push('\n');
+    }
+    let mut warnings = Vec::new();
+    for (tag, position) in tags.split(", ").zip(positions.split(", ")) {
+        let tag = brush_parser::unquote_str(tag.trim_matches('`'));
+        let line = position.split(',').next().unwrap_or_default();
+        closed.push_str(&tag);
+        closed.push('\n');
+        warnings.push(format!(
+            "here-document at line {line} delimited by end-of-file (wanted `{tag}')"
+        ));
+    }
+    Some((closed, warnings))
 }

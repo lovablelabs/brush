@@ -217,3 +217,14 @@ cases:
       wait
       wait -n
       echo "none left: $?"
+
+  - name: "$! and wait work for a background job that starts no process"
+    stdin: |
+      (exit 3) &
+      pid=$!
+      [[ $pid =~ ^[0-9]+$ ]] && echo "numeric"
+      wait "$pid"
+      echo "status: $?"
+      { echo text > /nonexistent-dir/out; } 2>/dev/null &
+      wait "$!"
+      echo "failed redirect: $?"

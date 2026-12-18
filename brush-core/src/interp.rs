@@ -1761,7 +1761,40 @@ async fn expand_assignment_value(
 }
 
 #[expect(clippy::too_many_lines)]
+/// Applies an assignment, naming the variable in the error if it's readonly.
 async fn apply_assignment(
+    assignment: &ast::Assignment,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    export: bool,
+    required_scope: Option<EnvironmentScope>,
+    creation_scope: EnvironmentScope,
+) -> Result<(), error::Error> {
+    let result = apply_assignment_unnamed(
+        assignment,
+        shell,
+        params,
+        export,
+        required_scope,
+        creation_scope,
+    )
+    .await;
+    match result {
+        Err(err) if matches!(err.kind(), error::ErrorKind::ReadonlyVariable) => {
+            let (ast::AssignmentName::VariableName(name)
+            | ast::AssignmentName::ArrayElementName(name, _)) = &assignment.name;
+            let named = error::Error::from(error::ErrorKind::ReadonlyVariableNamed(name.clone()));
+            Err(if err.is_fatal() {
+                named.into_fatal()
+            } else {
+                named
+            })
+        }
+        result => result,
+    }
+}
+
+async fn apply_assignment_unnamed(
     assignment: &ast::Assignment,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
@@ -1865,7 +1898,9 @@ async fn apply_assignment(
             .get(variable_name.as_str())
             .is_some_and(|(_, var)| var.is_readonly())
     {
-        let err = error::Error::from(error::ErrorKind::ReadonlyVariable);
+        let err = error::Error::from(error::ErrorKind::ReadonlyVariableNamed(
+            variable_name.clone(),
+        ));
         let _ = shell.display_error(&mut params.stderr(shell), &err);
         return Ok(());
     }
@@ -1961,7 +1996,7 @@ pub(crate) async fn setup_redirect(
             let mut expanded_fields =
                 expansion::full_expand_and_split_word(shell, params, f).await?;
             if expanded_fields.len() != 1 {
-                return Err(error::ErrorKind::InvalidRedirection.into());
+                return Err(error::ErrorKind::AmbiguousRedirect(f.to_string()).into());
             }
 
             let expanded_file_path = expanded_fields.remove(0);
@@ -1977,11 +2012,18 @@ pub(crate) async fn setup_redirect(
                         expansion::full_expand_and_split_word(shell, params, f).await?;
 
                     if expanded_fields.len() != 1 {
-                        return Err(error::ErrorKind::InvalidRedirection.into());
+                        return Err(error::ErrorKind::AmbiguousRedirect(f.to_string()).into());
                     }
 
                     // Opened by the path as written, so an error names what the script said.
                     let written_file_path = PathBuf::from(expanded_fields.remove(0).as_str());
+                    if written_file_path.as_os_str().is_empty() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            ": No such file or directory",
+                        )
+                        .into());
+                    }
                     let expanded_file_path: PathBuf = shell.absolute_path(&written_file_path);
 
                     let default_fd_if_unspecified = get_default_fd_for_redirect_kind(kind);
@@ -2121,7 +2163,7 @@ pub(crate) async fn setup_redirect(
                         expansion::full_expand_and_split_word(shell, params, word).await?;
 
                     if expanded_fields.len() != 1 {
-                        return Err(error::ErrorKind::InvalidRedirection.into());
+                        return Err(error::ErrorKind::AmbiguousRedirect(word.to_string()).into());
                     }
 
                     let mut expanded = expanded_fields.remove(0);

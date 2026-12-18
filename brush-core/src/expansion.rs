@@ -1549,7 +1549,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                             .trim_start_matches(['$', '{'])
                             .trim_end_matches('}');
                         let err: error::Error =
-                            error::ErrorKind::CheckedExpansionError(format!("{name}: {message}"))
+                            error::ErrorKind::ParameterNullOrUnset(format!("{name}: {message}"))
                                 .into();
 
                         // Expansion errors are fatal per POSIX spec

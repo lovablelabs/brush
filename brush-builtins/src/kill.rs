@@ -86,75 +86,103 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
             return print_signals(&context, self.args.as_ref());
         }
 
-        // Look through the remaining args for a pid/job spec or a -sigspec style option.
-        let mut pid_or_job_spec = None;
+        // The first argument may be a -sigspec style option: a signal name (e.g., -TERM) or a
+        // signal number (e.g., -9, including -0). Every argument after it, and after `--`, is a
+        // process ID, a negative process group ID or a job spec.
+        let mut targets = Vec::new();
+        let mut options_done = self.signal_name.is_some() || self.signal_number.is_some();
         for arg in &self.args {
-            // See if this is -sigspec syntax. The sigspec may be a signal name
-            // (e.g., -TERM) or a signal number (e.g., -9, including -0).
-            if let Some(possible_sigspec) = arg.strip_prefix("-") {
-                if Ok(0) == possible_sigspec.parse::<i32>() {
-                    signal_zero = true;
-                } else if let Ok(parsed_trap_signal) = possible_sigspec.parse::<TrapSignal>() {
-                    signal_zero = false;
-                    trap_signal = parsed_trap_signal;
-                } else {
-                    writeln!(
-                        context.stderr(),
-                        "{}: {}: invalid signal specification",
-                        context.command_name,
-                        possible_sigspec
-                    )?;
-                    return Ok(ExecutionResult::general_error());
-                }
-            } else if pid_or_job_spec.is_none() {
-                pid_or_job_spec = Some(arg);
-            } else {
-                writeln!(
-                    context.stderr(),
-                    "{}: too many jobs or processes specified",
-                    context.command_name
-                )?;
-                return Ok(ExecutionExitCode::InvalidUsage.into());
+            if arg == "--" && targets.is_empty() {
+                options_done = true;
+                continue;
             }
+            if !options_done {
+                options_done = true;
+                if let Some(possible_sigspec) = arg.strip_prefix('-') {
+                    if Ok(0) == possible_sigspec.parse::<i32>() {
+                        signal_zero = true;
+                    } else if let Ok(parsed_trap_signal) = possible_sigspec.parse::<TrapSignal>() {
+                        trap_signal = parsed_trap_signal;
+                    } else {
+                        writeln!(
+                            context.stderr(),
+                            "{}: {}: invalid signal specification",
+                            context.command_name,
+                            possible_sigspec
+                        )?;
+                        return Ok(ExecutionResult::general_error());
+                    }
+                    continue;
+                }
+            }
+            targets.push(arg);
         }
 
-        let Some(pid_or_job_spec) = pid_or_job_spec else {
+        if targets.is_empty() {
             writeln!(
                 context.stderr(),
                 "{0}: usage: {0} [-s sigspec | -n signum | -sigspec] pid | jobspec ... or {0} -l [sigspec]",
                 context.command_name
             )?;
             return Ok(ExecutionExitCode::InvalidUsage.into());
-        };
+        }
 
-        if pid_or_job_spec.starts_with('%') {
-            // It's a job spec.
-            if let Some(job) = context.shell.jobs_mut().resolve_job_spec(pid_or_job_spec) {
-                if signal_zero {
-                    job.check_signalable()?;
-                } else {
-                    job.kill(trap_signal)?;
+        // As in bash, the command succeeds if any one target was signaled.
+        let mut any_signaled = false;
+        for target in targets {
+            let signaled = if target.starts_with('%') {
+                match context.shell.jobs_mut().resolve_job_spec(target) {
+                    Some(job) if signal_zero => job.check_signalable(),
+                    Some(job) => job.kill(trap_signal),
+                    None => {
+                        writeln!(
+                            context.stderr(),
+                            "{}: {}: no such job",
+                            context.command_name,
+                            target
+                        )?;
+                        continue;
+                    }
                 }
             } else {
-                writeln!(
-                    context.stderr(),
-                    "{}: {}: no such job",
-                    context.command_name,
-                    pid_or_job_spec
-                )?;
-                return Ok(ExecutionResult::general_error());
-            }
-        } else {
-            let pid = brush_core::int_utils::parse(pid_or_job_spec.as_str(), 10)?;
+                let Ok(pid) = brush_core::int_utils::parse(target.as_str(), 10) else {
+                    writeln!(
+                        context.stderr(),
+                        "{}: `{}': not a pid or valid job spec",
+                        context.command_name,
+                        target
+                    )?;
+                    continue;
+                };
+                if signal_zero {
+                    sys::signal::check_signalable(pid)
+                } else {
+                    sys::signal::kill_process(pid, trap_signal)
+                }
+            };
 
-            // It's a pid.
-            if signal_zero {
-                sys::signal::check_signalable(pid)?;
-            } else {
-                sys::signal::kill_process(pid, trap_signal)?;
+            match signaled {
+                Ok(()) => any_signaled = true,
+                Err(err) => {
+                    let reason = match err.kind() {
+                        brush_core::ErrorKind::NoSuchProcess => "No such process",
+                        brush_core::ErrorKind::PermissionDenied => "Operation not permitted",
+                        _ => return Err(err),
+                    };
+                    writeln!(
+                        context.stderr(),
+                        "{}: ({target}) - {reason}",
+                        context.command_name
+                    )?;
+                }
             }
         }
-        Ok(ExecutionResult::success())
+
+        if any_signaled {
+            Ok(ExecutionResult::success())
+        } else {
+            Ok(ExecutionResult::general_error())
+        }
     }
 }
 
