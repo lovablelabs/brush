@@ -6,7 +6,7 @@ use winnow_args::value::Signed;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DirError {
     /// Directory stack is empty.
-    #[error("directory stack is empty")]
+    #[error("directory stack empty")]
     DirStackEmpty,
 
     /// There is no other directory to exchange with the current one.

@@ -16,6 +16,10 @@ pub enum EvalError {
     #[error("division by zero")]
     DivideByZero,
 
+    /// Division by zero, with the expression it is in.
+    #[error("division by zero in expression: {0}")]
+    DivideByZeroIn(String),
+
     /// Negative exponent.
     #[error("exponent less than 0")]
     NegativeExponent,
@@ -100,7 +104,7 @@ pub(crate) async fn expand_and_eval(
 
     // Now parse.
     let expr = brush_parser::arithmetic::parse(&expanded_self)
-        .map_err(|_e| EvalError::ParseError(expanded_self))?;
+        .map_err(|_e| EvalError::ParseError(expanded_self.clone()))?;
 
     // Trace if applicable.
     if trace_if_needed && shell.options().print_commands_and_arguments {
@@ -110,7 +114,10 @@ pub(crate) async fn expand_and_eval(
     }
 
     // Now evaluate.
-    expr.eval(shell)
+    expr.eval(shell).map_err(|err| match err {
+        EvalError::DivideByZero => EvalError::DivideByZeroIn(expanded_self),
+        other => other,
+    })
 }
 
 /// Trait implemented by evaluatable arithmetic expressions.

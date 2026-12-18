@@ -299,8 +299,25 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .is_err()
             .then(|| self.parse_commands_before_syntax_error(&command))
             .flatten();
-        self.run_parsed_script(parse_result, before_error, source_info, params)
-            .await
+
+        // As bash does, show the line of an unexpected token after the error.
+        let error_line = match &parse_result {
+            Err(brush_parser::ParseError::ParsingNear(position, _)) => command
+                .lines()
+                .nth(position.line.saturating_sub(1))
+                .map(|text| (position.line, text.to_owned())),
+            _ => None,
+        };
+
+        let result = self
+            .run_parsed_script(parse_result, before_error, source_info, params)
+            .await;
+        if let Some((line, text)) = error_line {
+            let source_line =
+                error::Error::from(error::ErrorKind::SyntaxErrorSourceLine(line, text));
+            let _ = self.display_error(&mut params.stderr(self), &source_line);
+        }
+        result
     }
 
     /// Executes the given command, provided to a shell executable on the command

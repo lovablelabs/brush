@@ -135,12 +135,41 @@ pub fn to_usage_error<T: Args>(name: &str, error: &Error) -> UsageError {
                 UsageError::help(text.trim_end())
             }
         }
-        _ => UsageError::new(format!(
-            "{name}: error: {}\nusage: {}",
-            error.message(help::Style::PLAIN),
-            synopsis::<T>(name)
+        _ => UsageError::new(usage_error_text(
+            name,
+            &error.message(help::Style::PLAIN),
+            &synopsis::<T>(name),
         )),
     }
+}
+
+/// Returns the text of a usage error. The failures that scripts meet most are in the
+/// words bash uses for them, since tools and people who know bash read them.
+fn usage_error_text(name: &str, message: &str, synopsis: &str) -> String {
+    let quoted_after = |prefix: &str| {
+        message
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.split_once('`'))
+            .map(|(quoted, _)| quoted)
+    };
+    if let Some(flag) = quoted_after("unknown flag `") {
+        return format!("{name}: {flag}: invalid option\n{name}: usage: {synopsis}");
+    }
+    if let Some(value) = quoted_after("invalid value `")
+        && message.contains("invalid digit")
+    {
+        return format!("{name}: {value}: numeric argument required");
+    }
+    if let Some((flag, _)) = message
+        .strip_prefix('`')
+        .and_then(|rest| rest.split_once("` needs a value"))
+    {
+        return format!("{name}: {flag}: option requires an argument\n{name}: usage: {synopsis}");
+    }
+    if message.starts_with("the following required arguments were not provided") {
+        return format!("{name}: usage: {synopsis}");
+    }
+    format!("{name}: error: {message}\nusage: {synopsis}")
 }
 
 /// Returns the builtin's help content of the given type.
@@ -414,7 +443,7 @@ mod tests {
         let err = <HelpLike as ParseArgs>::parse(Invocation::new("cd", ["-x"])).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "cd: error: unknown flag `-x`\nusage: cd [-P] [target]"
+            "cd: -x: invalid option\ncd: usage: cd [-P] [target]"
         );
     }
 

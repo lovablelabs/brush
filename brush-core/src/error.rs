@@ -74,6 +74,10 @@ pub enum ErrorKind {
     #[error("{0}: ambiguous redirect")]
     AmbiguousRedirect(String),
 
+    /// The source line of a syntax error, which bash prints after the error.
+    #[error("line {0}: `{1}'")]
+    SyntaxErrorSourceLine(usize, String),
+
     /// A `test` or `[` command's arguments don't form an expression.
     #[error("{0}")]
     TestCommandUsage(String),
@@ -257,7 +261,7 @@ pub enum ErrorKind {
     OpenFileNotWritable(&'static str),
 
     /// Bad file descriptor.
-    #[error("bad file descriptor: {0}")]
+    #[error("{0}: Bad file descriptor")]
     BadFileDescriptor(ShellFd),
 
     /// Printf failure
@@ -289,7 +293,7 @@ pub enum ErrorKind {
     TimeError(#[from] std::time::SystemTimeError),
 
     /// Array index out of range.
-    #[error("array index out of range: {0}")]
+    #[error("{0}: bad array subscript")]
     ArrayIndexOutOfRange(String),
 
     /// Unhandled key code.

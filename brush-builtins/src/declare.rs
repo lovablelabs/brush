@@ -125,7 +125,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for DeclareCommand {
         };
 
         if matches!(verb, DeclareVerb::Local) && !context.shell.in_function() {
-            writeln!(context.stderr(), "can only be used in a function")?;
+            writeln!(
+                context.stderr(),
+                "{}: can only be used in a function",
+                context.command_name
+            )?;
             return Ok(ExecutionResult::general_error());
         }
 
@@ -374,6 +378,31 @@ impl DeclareCommand {
         {
             // A bare `readonly -a name` doesn't retype an existing variable.
             if !matches!(verb, DeclareVerb::Readonly) || initial_value.is_some() {
+                // As in bash, an array keeps its kind.
+                let cannot_convert = match var.value() {
+                    brush_core::variables::ShellValue::IndexedArray(_)
+                    | brush_core::variables::ShellValue::Unset(
+                        brush_core::variables::ShellValueUnsetType::IndexedArray,
+                    ) if change(&self.make_associative_array) == Some(true) => {
+                        Some("indexed to associative")
+                    }
+                    brush_core::variables::ShellValue::AssociativeArray(_)
+                    | brush_core::variables::ShellValue::Unset(
+                        brush_core::variables::ShellValueUnsetType::AssociativeArray,
+                    ) if change(&self.make_indexed_array) == Some(true) => {
+                        Some("associative to indexed")
+                    }
+                    _ => None,
+                };
+                if let Some(kinds) = cannot_convert {
+                    writeln!(
+                        context.stderr(),
+                        "{}: {name}: cannot convert {kinds} array",
+                        context.command_name
+                    )?;
+                    return Ok(false);
+                }
+
                 if change(&self.make_associative_array).is_some() {
                     var.convert_to_associative_array()?;
                 }

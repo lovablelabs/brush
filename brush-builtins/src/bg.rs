@@ -44,7 +44,16 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for BgCommand {
                 job.move_to_background()?;
                 warn_if_running(&context, running)?;
             } else {
-                writeln!(context.stderr(), "{}: no current job", context.command_name)?;
+                writeln!(
+                    context.stderr(),
+                    "{}: {}",
+                    context.command_name,
+                    if context.shell.options().enable_job_control {
+                        "no current job"
+                    } else {
+                        "no job control"
+                    }
+                )?;
                 exit_code = ExecutionResult::general_error();
             }
         }

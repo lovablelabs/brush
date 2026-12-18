@@ -933,6 +933,19 @@ fn spawn_error(
     context: ExecutionContext<'_, impl extensions::ShellExtensions>,
     spawn_err: std::io::Error,
 ) -> error::Error {
+    if spawn_err.kind() == std::io::ErrorKind::PermissionDenied
+        && context
+            .shell
+            .absolute_path(std::path::Path::new(&context.command_name))
+            .is_dir()
+    {
+        // As bash reports a directory named as a command.
+        return error::ErrorKind::FailedToExecuteCommand(
+            context.command_name,
+            std::io::Error::new(std::io::ErrorKind::IsADirectory, "Is a directory"),
+        )
+        .into();
+    }
     if spawn_err.kind() == std::io::ErrorKind::NotFound {
         if !context.shell.working_dir().exists() {
             error::ErrorKind::WorkingDirMissing(context.shell.working_dir().to_owned()).into()
@@ -1025,7 +1038,7 @@ pub(crate) async fn invoke_shell_function(
 
     if shell.traps().handles(return_trap) {
         if result.as_ref().is_ok_and(|r| !r.is_exit()) {
-            shell.run_return_trap(&context.params).await;
+            Box::pin(shell.run_return_trap(&context.params)).await;
         }
     } else if let Some(handler) = outer_return_trap {
         shell

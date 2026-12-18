@@ -279,7 +279,7 @@ impl Execute for ast::CompoundList {
             if run_async {
                 let background_pid = spawn_async_ao_list_in_task(ao_list, shell, params);
                 // `$!` names the job's first process, so give the job a moment to start it.
-                background_pid.settled().await;
+                Box::pin(background_pid.settled()).await;
 
                 if shell.options().interactive
                     && !shell.is_subshell()
@@ -480,9 +480,13 @@ impl Execute for ast::Pipeline {
         let spawn_results = spawn_pipeline_processes(self, shell, &params).await?;
 
         // Wait for the processes. This also has a side effect of updating pipeline status.
-        let mut result =
-            wait_for_pipeline_processes_and_update_status(self, spawn_results, shell, &params)
-                .await?;
+        let mut result = Box::pin(wait_for_pipeline_processes_and_update_status(
+            self,
+            spawn_results,
+            shell,
+            &params,
+        ))
+        .await?;
 
         if shell.is_policy_aborted() {
             shell.set_last_exit_status(125);
@@ -514,9 +518,9 @@ impl Execute for ast::Pipeline {
             && !is_grouping_only
         {
             if shell.traps().handles(crate::traps::TrapSignal::Err) {
-                let trap_result = shell
-                    .invoke_trap_handler(crate::traps::TrapSignal::Err, &params)
-                    .await?;
+                let trap_result =
+                    Box::pin(shell.invoke_trap_handler(crate::traps::TrapSignal::Err, &params))
+                        .await?;
 
                 // An `exit` or `return` in the handler takes effect here, with its own status.
                 //
@@ -775,8 +779,12 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                 // Set up any additional redirects.
                 if let Some(redirects) = redirects {
                     for redirect in &redirects.0 {
-                        if let Err(e) =
-                            setup_redirect(&mut pipeline_context.shell, &mut params, redirect).await
+                        if let Err(e) = Box::pin(setup_redirect(
+                            &mut pipeline_context.shell,
+                            &mut params,
+                            redirect,
+                        ))
+                        .await
                         {
                             match e.kind() {
                                 error::ErrorKind::PolicyAborted(_) => return Err(e),
@@ -850,7 +858,7 @@ impl Execute for ast::CompoundCommand {
                 // from propagating to the parent shell — EXCEPT PolicyAborted, which
                 // must terminate the entire shell invocation immediately (PR-04).
                 let result = list.execute(&mut subshell, params).await;
-                let result = subshell.run_subshell_exit_trap(params, result).await;
+                let result = Box::pin(subshell.run_subshell_exit_trap(params, result)).await;
                 if shell.is_policy_aborted()
                     || matches!(
                         &result,
@@ -1414,7 +1422,10 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         for item in prefix_iter.chain(cmd_name_items.iter()).chain(suffix_iter) {
             match item {
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
-                    if let Err(e) = setup_redirect(&mut context.shell, &mut params, redirect).await
+                    // Boxed, as the assignments below are, to keep this future small: a
+                    // nested command holds one of these for each level.
+                    if let Err(e) =
+                        Box::pin(setup_redirect(&mut context.shell, &mut params, redirect)).await
                     {
                         match e.kind() {
                             error::ErrorKind::PolicyAborted(_) => return Err(e),
@@ -1580,14 +1591,14 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 process_group_id: context.process_group_id,
             };
 
-            match execute_command(
+            match Box::pin(execute_command(
                 context,
                 params,
                 expansion_params,
                 cmd_name,
                 &assignments,
                 args,
-            )
+            ))
             .await
             {
                 Ok(result) => Ok(result),
@@ -1618,14 +1629,14 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
             for assignment in assignments {
                 // Apply the assignment. Don't mark as fatal - let errors be handled
                 // at the program level so multiple complete_commands can execute independently.
-                apply_assignment(
+                Box::pin(apply_assignment(
                     assignment,
                     &mut context.shell,
                     &expansion_params,
                     false,
                     None,
                     EnvironmentScope::Global,
-                )
+                ))
                 .await?;
             }
 
@@ -1675,14 +1686,14 @@ async fn execute_command(
 
     for assignment in assignments {
         // Ensure it's tagged as exported and created in the command scope.
-        apply_assignment(
+        Box::pin(apply_assignment(
             assignment,
             &mut shell,
             &assignment_params,
             true,
             Some(EnvironmentScope::Command),
             EnvironmentScope::Command,
-        )
+        ))
         .await?;
     }
 
@@ -1851,6 +1862,13 @@ async fn apply_assignment(
                 named
             })
         }
+        Err(err) => match (err.kind(), &assignment.name) {
+            (
+                error::ErrorKind::ArrayIndexOutOfRange(_),
+                ast::AssignmentName::ArrayElementName(name, index),
+            ) => Err(error::ErrorKind::ArrayIndexOutOfRange(format!("{name}[{index}]")).into()),
+            _ => Err(err),
+        },
         result => result,
     }
 }

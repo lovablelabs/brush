@@ -94,6 +94,19 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReadCommand {
             return error::unimp("read -i");
         }
 
+        // As in bash, a name that is no variable name fails before anything is read.
+        if let Some(invalid) = self.variable_names.iter().find(|name| {
+            let base = name.split_once('[').map_or(name.as_str(), |(base, _)| base);
+            !env::valid_variable_name(base)
+        }) {
+            writeln!(
+                context.stderr(),
+                "{}: `{invalid}': not a valid identifier",
+                context.command_name
+            )?;
+            return Ok(brush_core::ExecutionResult::general_error());
+        }
+
         // Every -t and -u given is checked before reading, and the last one is used.
         let mut timeout = None;
         for spec in &self.timeout_in_seconds {

@@ -126,8 +126,13 @@ pub(crate) fn convert_peg_parse_error(
 ) -> ParseError {
     let approx_token_index = err.location;
 
-    if approx_token_index < tokens.len() {
-        let token = &tokens[approx_token_index];
+    // A closing word that closes nothing is the error if it comes first: the parser may
+    // have read on past it.
+    let token_index = unmatched_closing_word(tokens)
+        .filter(|index| *index <= approx_token_index)
+        .unwrap_or(approx_token_index);
+
+    if let Some(token) = tokens.get(token_index) {
         let text = match token.to_str() {
             "\n" => "newline",
             text => text,
@@ -136,4 +141,62 @@ pub(crate) fn convert_peg_parse_error(
     } else {
         ParseError::ParsingAtEndOfInput
     }
+}
+
+/// Returns the index of the first `fi`, `done`, `esac` or `}` that starts a command and
+/// closes nothing.
+///
+/// The parser reports such input as ending too early or fails after the word; bash names
+/// the word, which is what tells the writer of the script where it went wrong.
+fn unmatched_closing_word(tokens: &[crate::Token]) -> Option<usize> {
+    // How many `if`, `do`, `case` and `{` are open.
+    let mut open = [0usize; 4];
+    let mut starts_command = true;
+    for (index, token) in tokens.iter().enumerate() {
+        let text = token.to_str();
+        if starts_command || matches!(text, "do" | "{") {
+            let (kind, opens) = match text {
+                "if" => (0, true),
+                "fi" => (0, false),
+                "do" => (1, true),
+                "done" => (1, false),
+                "case" => (2, true),
+                "esac" => (2, false),
+                "{" => (3, true),
+                "}" => (3, false),
+                _ => (usize::MAX, false),
+            };
+            if let Some(count) = open.get_mut(kind) {
+                if opens {
+                    *count += 1;
+                } else if *count == 0 {
+                    return Some(index);
+                } else {
+                    *count -= 1;
+                }
+            }
+        }
+        starts_command = matches!(
+            text,
+            ";" | "\n"
+                | "&&"
+                | "||"
+                | "|"
+                | "&"
+                | "("
+                | ")"
+                | ";;"
+                | "!"
+                | "{"
+                | "}"
+                | "then"
+                | "else"
+                | "elif"
+                | "do"
+                | "done"
+                | "fi"
+                | "esac"
+        );
+    }
+    None
 }

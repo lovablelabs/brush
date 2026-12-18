@@ -65,12 +65,12 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
                     } else {
                         writeln!(
                             context.stderr(),
-                            "{}: no such job: {}",
+                            "{}: {}: no such job",
                             context.command_name,
                             id
                         )?;
 
-                        result = ExecutionExitCode::GeneralError.into();
+                        result = ExecutionResult::new(127);
                     }
                 } else if let Ok(pid) = id.parse::<i32>() {
                     let jobs = context.shell.jobs_mut();

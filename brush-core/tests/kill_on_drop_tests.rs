@@ -60,6 +60,8 @@ fn spawn_child_then_tear_down(kill_on_drop: bool) -> Result<u32> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_io()
+        // A background job waits a short time for its first process to start.
+        .enable_time()
         .build()?;
 
     // `/bin/sh` is the shell's direct child and `exec`s into `sleep`, so the pid

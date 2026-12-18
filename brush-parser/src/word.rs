@@ -1191,8 +1191,10 @@ peg::parser! {
                 WordPiece::ParameterExpansion(ParameterExpr::Parameter { parameter, indirect: false })
             } /
             // No form above matched the braces' content. As in bash, that's a bad substitution,
-            // which expanding the content as a (never valid) variable name reports.
-            "${" name:$((!['}'] [_])+) "}" {
+            // which expanding the content as a (never valid) variable name reports. Content
+            // with an expansion or a quote in it is malformed in another way, such as an
+            // unterminated `$(`, which stays a syntax error.
+            "${" name:$((!['}' | '$' | '`' | '"' | '\''] [_])+) "}" {
                 WordPiece::ParameterExpansion(ParameterExpr::Parameter {
                     parameter: Parameter::Named(name.to_owned()),
                     indirect: false,
