@@ -1017,6 +1017,11 @@ async fn execute_builtin_command<SE: extensions::ShellExtensions>(
     match context.command_name.as_str() {
         // These read the process IDs of background jobs.
         "wait" | "jobs" | "kill" | "disown" | "fg" | "bg" => {
+            // A job's shell that waits starts no program soon: what reads the job's
+            // process ID, such as a `kill` for the job, need not wait for one.
+            if context.command_name == "wait" {
+                context.shell.settle_own_background_job();
+            }
             context.shell.settle_background_pids().await;
         }
         // These may wait for input for as long as it takes.

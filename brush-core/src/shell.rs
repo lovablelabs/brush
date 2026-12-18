@@ -968,6 +968,14 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             .filter(|_| self.owns_background_job)
     }
 
+    /// Gives the background job this shell is the shell of a process ID, if it has none yet:
+    /// a number that no process has.
+    pub(crate) fn settle_own_background_job(&self) {
+        if let Some(job) = self.owned_background_job() {
+            job.settle_unused_if_pending();
+        }
+    }
+
     /// Tells the background job this shell is the shell of which signals the shell traps.
     pub fn sync_background_job_traps(&self) {
         if let Some(job) = self.owned_background_job() {
