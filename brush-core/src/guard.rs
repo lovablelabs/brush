@@ -18,6 +18,20 @@ pub enum GuardRedirectMode {
     ReadWrite,
 }
 
+/// What a nested shell that ran in this process left.
+#[derive(Debug, Default)]
+pub struct NestedShellOutcome {
+    /// The nested shell's exit status.
+    pub exit_code: u8,
+    /// What it wrote to its standard output.
+    pub stdout: Vec<u8>,
+    /// What it wrote to its standard error.
+    pub stderr: Vec<u8>,
+    /// The signal that killed the nested shell's last command, when the nested shell
+    /// ended as that command did: bash would have died by the signal.
+    pub killed_by_signal: Option<i32>,
+}
+
 /// Error returned by [`ExecutionGuard`] methods.
 #[derive(Debug)]
 pub enum GuardError {
@@ -156,7 +170,7 @@ pub trait ExecutionGuard: Send + Sync {
         cwd: &Path,
         env: &BTreeMap<String, String>,
         stdin_bytes: Vec<u8>,
-    ) -> Result<(u8, Vec<u8>, Vec<u8>), GuardError>;
+    ) -> Result<NestedShellOutcome, GuardError>;
 
     /// Track a spawned child process group ID for cleanup on `DenyAbort`.
     fn track_child_pgid(&self, _pgid: i32) {}

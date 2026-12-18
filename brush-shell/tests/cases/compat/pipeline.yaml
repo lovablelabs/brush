@@ -112,7 +112,6 @@ cases:
       { f; echo last; } | tail -n 1
 
   - name: "Endless producer into head"
-    known_failure: true # TODO(pipeline): the producer runs to completion before head starts, so it never stops
     timeout_in_seconds: 3
     stdin: |
       while true; do echo y; done | head -n 1
@@ -203,3 +202,36 @@ cases:
       echo "status: $?"
       time (exec 2>/dev/null; true)
       echo "status: $?"
+
+  # `SIGPIPE` ends the shell of a stage whose builtin writes to a pipe nothing reads.
+  - name: "A stage that writes without end stops when its reader is gone"
+    stdin: |
+      while :; do echo y; done | head -1
+      echo "status: ${PIPESTATUS[*]}"
+      f() { while :; do echo y; done; }
+      f | head -1
+      echo "status: ${PIPESTATUS[*]}"
+      (while :; do echo y; done; echo never) | head -1
+      echo "status: ${PIPESTATUS[*]}"
+      x=$(while :; do echo y; done | head -2)
+      echo "$x"
+
+  - name: "A process substitution that writes without end stops when its reader is gone"
+    stdin: |
+      head -1 <(while :; do echo y; done)
+      head -1 < <(while :; do echo y; done)
+      echo done
+
+  - name: "An ignored SIGPIPE leaves a stage running"
+    ignore_stderr: true # the shells name themselves in the report of the failed write
+    stdin: |
+      trap '' PIPE
+      { sleep 0.3; echo late; echo "echo: $?" > status.txt; echo more; echo "echo: $?" >> status.txt; } | true
+      echo "status: ${PIPESTATUS[*]}"
+      cat status.txt
+
+  # bash forks the stages one right after the other: each gets going before the next.
+  - name: "Stages of builtins run in order"
+    stdin: |
+      { echo a >&2; } 2>&1 | { sleep 0.2; cat; echo b; }
+      nosuchcommand-a 2>&1 | { sleep 0.2; cat >/dev/null; echo "status: ${PIPESTATUS[*]}"; }

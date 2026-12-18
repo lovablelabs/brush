@@ -475,6 +475,9 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             _ => self.shell.resolve_external_command(&self.command_name),
         };
 
+        // bash forks here, and its child reports a program that isn't there.
+        Box::pin(self.shell.start_order().yield_to_started()).await;
+
         if let Some(path) = path {
             self.execute_via_external(&path)
         } else {
@@ -842,6 +845,17 @@ pub(crate) fn execute_external_command(
                 context.shell.nested_eval_depth() > 0,
             )
             .map_err(error::Error::from)?;
+        // A stage of a pipeline starts no program while the stage before may yet stop the
+        // pipeline.
+        context.shell.start_order().cleared();
+        if context.shell.is_policy_aborted() {
+            return Err(crate::guard::GuardError::DenyAbort(
+                "session aborted by policy".to_owned(),
+            )
+            .into());
+        }
+        // The program is allowed and about to start: the shells started before run by now.
+        context.shell.release_started();
         return match plan {
             crate::guard::GuardExecPlan::External {
                 command: cmd,
@@ -889,17 +903,26 @@ pub(crate) fn execute_external_command(
                     }
                 }
                 match guard.run_nested_shell(&argv, &cwd, &env, stdin_bytes) {
-                    Ok((code, out, err_out)) => {
+                    Ok(nested) => {
                         let duration_us =
                             u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-                        guard.record_exec_completed(trace_seq, code, duration_us, None);
-                        if !out.is_empty() {
-                            let _ = context.stdout().write_all(&out);
+                        guard.record_exec_completed(trace_seq, nested.exit_code, duration_us, None);
+                        if !nested.stdout.is_empty() {
+                            let _ = context.stdout().write_all(&nested.stdout);
                         }
-                        if !err_out.is_empty() {
-                            let _ = context.stderr().write_all(&err_out);
+                        if !nested.stderr.is_empty() {
+                            let _ = context.stderr().write_all(&nested.stderr);
                         }
-                        Ok(ExecutionResult::new(code).into())
+                        let mut result = ExecutionResult::new(nested.exit_code);
+                        // The nested shell ran in this process, which stands for it.
+                        result.killed_by = nested.killed_by_signal.map(|signal| {
+                            Box::new(crate::results::KilledBy {
+                                signal,
+                                core_dumped: false,
+                                pid: i32::try_from(sys::process::id()).ok(),
+                            })
+                        });
+                        Ok(result.into())
                     }
                     Err(err) => {
                         let duration_us =
@@ -917,6 +940,7 @@ pub(crate) fn execute_external_command(
         };
     }
 
+    context.shell.release_started();
     match context.shell.process_launcher().spawn(request) {
         Ok(child) => {
             if let Some(pid) = child.pid() {
@@ -971,13 +995,47 @@ async fn execute_builtin_command<SE: extensions::ShellExtensions>(
     // In POSIX mode, special builtins that return errors are to be treated as fatal.
     let mark_errors_fatal = builtin.is_special() && context.shell.options().posix_mode;
 
+    match context.command_name.as_str() {
+        // These read the process IDs of background jobs.
+        "wait" | "jobs" | "kill" | "disown" | "fg" | "bg" => {
+            context.shell.settle_background_pids().await;
+        }
+        // These may wait for input for as long as it takes.
+        "read" | "mapfile" | "readarray" | "source" | "." => context.shell.release_started(),
+        _ => {}
+    }
+
+    // Writing to a pipe that nothing reads sends bash `SIGPIPE`, which ends it unless the
+    // script handles or ignores the signal.
+    let sigpipe = traps::TrapSignal::Signal(sys::signal::Signal::SIGPIPE);
+    // With the signal handled or ignored, the builtin fails and says so.
+    let failed_write = context.shell.traps().handles(sigpipe).then(|| {
+        let message = format!(
+            "{}{}: write error: Broken pipe",
+            context.error_prolog(),
+            context.command_name
+        );
+        (context.stderr(), message)
+    });
+
     match builtin.execute(context, args).await {
         Ok(result) => Ok(result),
         Err(e) => {
-            // Broken pipe errors should silently return the appropriate exit code
             if let Some(io_err) = e.as_io_error() {
                 if io_err.kind() == std::io::ErrorKind::BrokenPipe {
-                    return Ok(ExecutionExitCode::from(io_err).into());
+                    if let Some((mut stderr, message)) = failed_write {
+                        use std::io::Write as _;
+                        let _ = writeln!(stderr, "{message}");
+                        return Ok(ExecutionResult::general_error());
+                    }
+                    let mut result = ExecutionResult::from(ExecutionExitCode::from(io_err));
+                    result.next_control_flow = ExecutionControlFlow::ExitShell;
+                    result.killed_by = Some(Box::new(crate::results::KilledBy {
+                        signal: sys::signal::Signal::SIGPIPE as i32,
+                        core_dumped: false,
+                        pid: None,
+                    }));
+                    return Ok(result);
                 }
             }
 
@@ -1075,6 +1133,10 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     params: &ExecutionParameters,
     s: String,
 ) -> Result<String, error::Error> {
+    // bash forks here, which gives the jobs started before a moment to run. The
+    // substitution's shell lists them by their process IDs.
+    shell.fork_with_settled_jobs().await;
+
     // Instantiate a subshell to run the command in.
     let mut subshell = shell.clone();
     subshell.enter_substitution();

@@ -286,10 +286,12 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             loop_depth: 0,
             compound_depth: 0,
             held_killed_command: None,
+            start_order: crate::start_order::StartOrder::default(),
             substitution_depth: 0,
             own_background_pid: None,
             last_background_pid: None,
             output_substitutions: jobs::RunningCount::default(),
+            input_substitutions: jobs::RunningCount::default(),
         }
     }
 }

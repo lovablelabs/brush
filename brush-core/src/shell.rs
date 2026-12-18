@@ -185,6 +185,10 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     #[cfg_attr(feature = "serde", serde(skip))]
     held_killed_command: Option<crate::results::KilledCommand>,
 
+    /// The background jobs and pipeline stages this shell started and still holds back.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    start_order: crate::start_order::StartOrder,
+
     /// How many command and process substitutions this shell is nested in; `set -x`
     /// repeats the first character of `PS4` once for each.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -202,6 +206,11 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// the shells cloned from it.
     #[cfg_attr(feature = "serde", serde(skip))]
     output_substitutions: jobs::RunningCount,
+
+    /// The input process substitutions (`<(...)`) that still run, of this shell and of
+    /// the shells cloned from it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    input_substitutions: jobs::RunningCount,
 }
 
 impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
@@ -252,10 +261,12 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             // A shell of its own counts its own compound commands and last command.
             compound_depth: 0,
             held_killed_command: None,
+            start_order: self.start_order.clone(),
             substitution_depth: self.substitution_depth,
             own_background_pid: self.own_background_pid.clone(),
             last_background_pid: self.last_background_pid.clone(),
             output_substitutions: self.output_substitutions.clone(),
+            input_substitutions: self.input_substitutions.clone(),
             depth: self.depth + 1,
             command_number: self.command_number,
         }
@@ -770,7 +781,63 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Call it before the shell exits: a job runs as a task of this process, so a job that
     /// has not yet started the program it is for would never start it.
     pub async fn wait_for_background_jobs_to_start(&self) {
+        self.release_started();
         self.jobs.wait_for_jobs_to_start().await;
+    }
+
+    /// Lets the background jobs this shell has just started run for a moment, as bash's
+    /// forked children run while bash goes on. Call it when the script has ended.
+    pub async fn yield_to_background_jobs(&self) {
+        self.start_order.yield_to_started().await;
+    }
+
+    /// Returns the order this shell starts other shells in.
+    pub(crate) const fn start_order(&self) -> &crate::start_order::StartOrder {
+        &self.start_order
+    }
+
+    /// Lets the background jobs run for a moment before this shell runs a command of the
+    /// given name, if bash would fork for it: a program, as no function or builtin has
+    /// the name. bash's child opens the program's files and reports if there is none.
+    pub(crate) async fn fork_to_run(&self, name: &str) {
+        if self.start_order.holds_jobs()
+            && self.funcs.get(name).is_none()
+            && !self
+                .builtins
+                .get(name)
+                .is_some_and(crate::builtins::Registration::is_enabled)
+        {
+            self.start_order.yield_to_started().await;
+        }
+    }
+
+    /// Lets the background jobs and process substitutions this shell started run: it forks
+    /// again.
+    pub(crate) fn release_jobs(&self) {
+        let _ = self.start_order.release_jobs();
+    }
+
+    /// Lets the shells this shell started run: it is past where a forked child would be
+    /// running too.
+    pub(crate) fn release_started(&self) {
+        let _ = self.start_order.release();
+    }
+
+    /// Lets the background jobs run for a moment, as while bash forks, and gives each its
+    /// process ID. Call it before a shell is cloned from this one, which lists the jobs.
+    pub(crate) async fn fork_with_settled_jobs(&self) {
+        self.start_order.yield_to_started().await;
+        self.settle_background_pids().await;
+    }
+
+    /// Lets the background jobs run and gives each its process ID, which waits a short
+    /// time for the job's first process. Call it before the IDs are read.
+    pub async fn settle_background_pids(&self) {
+        let _ = self.start_order.release_jobs();
+        if let Some(pid) = &self.last_background_pid {
+            pid.settled().await;
+        }
+        self.jobs.settle_background_pids().await;
     }
 
     /// Waits, for at most `limit`, for the output process substitutions (`>(...)`) of the
@@ -779,7 +846,23 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Call it when the script has ended and its output files are closed: such a command
     /// often writes its last output only then, and it runs as a task of this process.
     pub async fn wait_for_output_substitutions(&self, limit: std::time::Duration) {
-        self.output_substitutions.wait_for_none(limit).await;
+        self.output_substitutions.wait_for_none(Some(limit)).await;
+    }
+
+    /// Waits for the input process substitutions (`<(...)`) of the script to end, for at
+    /// most `limit` if there is one.
+    ///
+    /// Such a command may go on after the command that read it, as its process does after
+    /// bash exits, and it runs as a task of this process. Call it with a short limit when
+    /// the script has ended, for what the command says right then, and without one when
+    /// the script's caller has its exit status.
+    pub async fn wait_for_input_substitutions(&self, limit: Option<std::time::Duration>) {
+        self.input_substitutions.wait_for_none(limit).await;
+    }
+
+    /// Counts a running input process substitution until the returned guard is dropped.
+    pub(crate) fn track_input_substitution(&self) -> jobs::RunningGuard {
+        self.input_substitutions.track()
     }
 
     /// Counts a running output process substitution until the returned guard is dropped.

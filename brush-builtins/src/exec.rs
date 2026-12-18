@@ -191,18 +191,40 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
                         }
                     }
                     match guard.run_nested_shell(&argv, &cwd, &env, stdin_bytes) {
-                        Ok((code, out, err_out)) => {
+                        Ok(nested) => {
                             let duration_us =
                                 u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-                            guard.record_exec_completed(trace_seq, code, duration_us, None);
-                            if !out.is_empty() {
-                                let _ = context.stdout().write_all(&out);
+                            guard.record_exec_completed(
+                                trace_seq,
+                                nested.exit_code,
+                                duration_us,
+                                None,
+                            );
+                            if !nested.stdout.is_empty() {
+                                let _ = context.stdout().write_all(&nested.stdout);
                             }
-                            if !err_out.is_empty() {
-                                let _ = context.stderr().write_all(&err_out);
+                            if !nested.stderr.is_empty() {
+                                let _ = context.stderr().write_all(&nested.stderr);
                             }
-                            let mut res = ExecutionResult::new(code);
+                            let mut res = ExecutionResult::new(nested.exit_code);
                             res.next_control_flow = brush_core::ExecutionControlFlow::ExitShell;
+                            // The nested shell stands for this one: a signal that ended
+                            // it ends this shell the same way.
+                            if let Some(signal) = nested.killed_by_signal {
+                                context
+                                    .shell
+                                    .hold_killed_command(brush_core::KilledCommand {
+                                        killed: brush_core::KilledBy {
+                                            signal,
+                                            core_dumped: false,
+                                            pid: None,
+                                        },
+                                        command: String::new(),
+                                        source_name: String::new(),
+                                        line: None,
+                                        replaced_shell: true,
+                                    });
+                            }
                             return Ok(res);
                         }
                         Err(err) => {

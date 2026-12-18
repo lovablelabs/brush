@@ -414,11 +414,12 @@ impl Pattern {
             })
             .collect();
 
+        // bash sorts the matches of all directories together, each as the whole path it
+        // gives: `a-b/` comes before `a/`, though `a` comes before `a-b`.
+        results.sort();
         if used_star_star {
-            // The directory the pattern starts in is not a match itself, and bash sorts the
-            // matches of all directories together.
+            // The directory the pattern starts in is not a match itself.
             results.retain(|path| !path.is_empty());
-            results.sort();
             results.dedup();
         }
 

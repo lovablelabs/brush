@@ -198,9 +198,11 @@ enum ExpansionKind {
     /// The subscripts matter because bash addresses these by subscript rather than by
     /// position, which only makes a difference when the array is sparse.
     IndexedArray(Vec<u64>),
-    /// Elements with no indices to address them by: an associative array, the positional
-    /// parameters, or a generated list of names.
+    /// Elements with no indices to address them by: the positional parameters, or a
+    /// generated list of names.
     ElementList,
+    /// The elements of an associative array, which bash counts from 1.
+    AssociativeArray,
     /// A scalar that was written `${x[@]}` or `${x[*]}`. bash counts it as a single
     /// element but slices it as a string.
     ScalarAsArray,
@@ -210,7 +212,10 @@ impl ExpansionKind {
     /// Returns whether `${x:offset:length}` rejects a negative length, which bash does for
     /// every real array form.
     const fn is_array(&self) -> bool {
-        matches!(self, Self::IndexedArray(_) | Self::ElementList)
+        matches!(
+            self,
+            Self::IndexedArray(_) | Self::ElementList | Self::AssociativeArray
+        )
     }
 
     /// Returns whether `${#x}` counts characters rather than elements.
@@ -233,6 +238,8 @@ impl ExpansionKind {
             Self::IndexedArray(subscripts) => subscripts.last().map_or(0, |&last| {
                 i64::try_from(last).unwrap_or(i64::MAX).saturating_add(1)
             }),
+            // Counted from 1, the last element is at the length.
+            Self::AssociativeArray => len.saturating_add(1),
             _ => len,
         }
     }
@@ -244,7 +251,9 @@ impl ExpansionKind {
         match self {
             // An offset of exactly the length is in range for a string, and for elements
             // addressed by position; it just selects an empty slice.
-            Self::String | Self::ScalarAsArray | Self::ElementList => len + 1,
+            Self::String | Self::ScalarAsArray | Self::ElementList | Self::AssociativeArray => {
+                len + 1
+            }
             // An indexed array runs out just past its highest subscript.
             Self::IndexedArray(_) => self.offset_space(len),
         }
@@ -260,6 +269,8 @@ impl ExpansionKind {
                     subscripts.partition_point(|&s| i64::try_from(s).is_ok_and(|s| s < offset));
                 i64::try_from(position).unwrap_or(i64::MAX)
             }
+            // bash counts these from 1, and starts at the first for 0 as well.
+            Self::AssociativeArray => offset.saturating_sub(1).max(0),
             _ => offset,
         }
     }
@@ -2359,7 +2370,15 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     self.undefined_expansion(parameter, allow_unset_vars)
                 }
             }
-            brush_parser::word::Parameter::Special(s) => Ok(self.expand_special_parameter(s)),
+            brush_parser::word::Parameter::Special(s) => {
+                if matches!(
+                    s,
+                    brush_parser::word::SpecialParameter::LastBackgroundProcessId
+                ) {
+                    self.shell.settle_background_pids().await;
+                }
+                Ok(self.expand_special_parameter(s))
+            }
             brush_parser::word::Parameter::Named(n) => {
                 if !env::valid_variable_name(n.as_str()) {
                     Err(error::ErrorKind::BadSubstitution(n.clone()).into())
@@ -2430,10 +2449,9 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                             }
                             // A scalar written `${x[@]}`: bash slices it as a string.
                             ShellValue::String(_) => ExpansionKind::ScalarAsArray,
-                            // Associative arrays land here. bash documents substring
-                            // expansion of one as producing undefined results -- it
-                            // selects from an offset of 1 rather than 0 -- so we
-                            // deliberately address them like any other element list.
+                            // bash documents substring expansion of an associative
+                            // array as undefined; what it does is count from 1.
+                            ShellValue::AssociativeArray(_) => ExpansionKind::AssociativeArray,
                             _ => ExpansionKind::ElementList,
                         },
                         undefined: false,

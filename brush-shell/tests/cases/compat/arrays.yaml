@@ -542,3 +542,54 @@ cases:
       read -r "m[k]" <<< 1
       read -r "m[{c,d}]" <<< 2
       for k in "${!m[@]}"; do echo "$k=${m[$k]}"; done | sort
+
+  # bash lists the elements of an associative array as they lie in its hash table.
+  - name: "Associative array elements are listed in bash's order"
+    stdin: |
+      declare -A U=([songs]=1 [milit]=2 [cuba]=3 [divia]=4 [malev]=5 [donka]=6 [kviff]=7)
+      echo "${!U[@]}"
+      echo "${U[@]}"
+      declare -p U
+      for k in "${!U[@]}"; do echo "$k=${U[$k]}"; done
+
+  - name: "Associative array order after elements are removed and added"
+    stdin: |
+      declare -A A=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5)
+      unset 'A[c]'
+      A[z]=9
+      A[c]=7
+      echo "${!A[@]}"
+      A[a]=x
+      echo "${!A[@]}" "${A[@]}"
+      A+=([f]=6 [b]=8)
+      declare -p A
+
+  - name: "Associative array order with keys beyond ASCII"
+    stdin: |
+      declare -A A=(["a b"]=1 [é]=2 [日本]=3 [x/y]=4 ["*"]=5)
+      printf '%s\n' "${!A[@]}"
+
+  - name: "Associative array order once its hash table has grown"
+    stdin: |
+      declare -A A
+      for i in $(seq 1 2100); do A[key$i]=$i; done
+      printf '%s\n' "${!A[@]}" | cksum
+      unset 'A[key7]' 'A[key2000]'
+      A[new]=1
+      printf '%s\n' "${!A[@]}" | cksum
+
+  # bash documents this as undefined; what it does is count the elements from 1.
+  - name: "Substring expansion of an associative array counts from one"
+    stdin: |
+      declare -A A=([one]=1 [two]=2 [three]=3 [four]=4)
+      echo "all: ${A[@]}"
+      echo "0: ${A[@]:0}"
+      echo "1: ${A[@]:1}"
+      echo "2: ${A[@]:2}"
+      echo "0:2: ${A[@]:0:2}"
+      echo "1:2: ${A[@]:1:2}"
+      echo "3:5: ${A[@]:3:5}"
+      echo "4: ${A[@]:4}"
+      echo "5: ${A[@]:5}"
+      echo "-1: ${A[@]: -1}"
+      echo "-2:1: ${A[@]: -2:1}"

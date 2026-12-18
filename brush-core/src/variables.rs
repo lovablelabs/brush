@@ -225,7 +225,7 @@ impl ShellVariable {
                 Err(error::ErrorKind::ConvertingIndexedArrayToAssociativeArray.into())
             }
             _ => {
-                let mut new_values: BTreeMap<String, String> = BTreeMap::new();
+                let mut new_values = crate::assoc::AssociativeArray::new();
                 new_values.insert(
                     String::from("0"),
                     self.value.to_cow_str_without_dynamic_support().to_string(),
@@ -632,7 +632,7 @@ pub enum ShellValue {
     /// A string.
     String(String),
     /// An associative array.
-    AssociativeArray(BTreeMap<String, String>),
+    AssociativeArray(crate::assoc::AssociativeArray),
     /// An indexed array.
     IndexedArray(BTreeMap<u64, String>),
     /// A value that is dynamically computed.
@@ -869,14 +869,14 @@ impl ShellValue {
     ///
     /// * `literals` - The literals to construct the associative array from.
     pub fn associative_array_from_literals(literals: ArrayLiteral) -> Result<Self, error::Error> {
-        let mut values = BTreeMap::new();
+        let mut values = crate::assoc::AssociativeArray::new();
         Self::update_associative_array_from_literals(&mut values, literals)?;
 
         Ok(Self::AssociativeArray(values))
     }
 
     fn update_associative_array_from_literals(
-        existing_values: &mut BTreeMap<String, String>,
+        existing_values: &mut crate::assoc::AssociativeArray,
         literal_values: ArrayLiteral,
     ) -> Result<(), error::Error> {
         let mut current_key = None;

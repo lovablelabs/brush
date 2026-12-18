@@ -42,10 +42,18 @@ impl RunningCount {
         RunningGuard(self.clone())
     }
 
-    /// Waits until no task runs, for at most `limit`.
-    pub(crate) async fn wait_for_none(&self, limit: Duration) {
+    /// Waits until no task runs, for at most `limit` if there is one.
+    pub(crate) async fn wait_for_none(&self, limit: Option<Duration>) {
         let mut count = self.0.subscribe();
-        let _ = tokio::time::timeout(limit, count.wait_for(|count| *count == 0)).await;
+        let none = count.wait_for(|count| *count == 0);
+        match limit {
+            Some(limit) => {
+                let _ = tokio::time::timeout(limit, none).await;
+            }
+            None => {
+                let _ = none.await;
+            }
+        }
     }
 }
 
@@ -162,6 +170,14 @@ impl BackgroundPid {
             self.killed_by.store(number, Ordering::Release);
         }
         Ok(())
+    }
+
+    /// Gives a job that has no process ID yet a number that no process has. Returns whether
+    /// it had none.
+    pub(crate) fn settle_unused_if_pending(&self) -> bool {
+        let pending = *self.state.borrow() == BackgroundPidState::Pending;
+        self.settle_unused();
+        pending
     }
 
     /// Gives a job that has no process ID yet a number that no process has.
@@ -382,6 +398,18 @@ impl JobManager {
                 None
             }
         }
+    }
+
+    /// Gives every background job its process ID, which waits a short time for the job's
+    /// first process.
+    pub(crate) async fn settle_background_pids(&self) {
+        let pending = self
+            .jobs
+            .iter()
+            .filter_map(|job| job.background_pid.as_ref())
+            .filter(|pid| pid.get().is_none())
+            .map(BackgroundPid::settled);
+        futures::future::join_all(pending).await;
     }
 
     /// Waits for every background job to start its first process or to end.

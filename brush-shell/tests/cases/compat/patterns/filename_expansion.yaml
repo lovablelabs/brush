@@ -436,3 +436,19 @@ cases:
       echo **/*.ts
       echo **/
       echo ./**/*.ts
+
+  # bash sorts the matches as the whole paths it gives, so `a-b/` comes before `a/`.
+  - name: "Matches are sorted as whole paths"
+    test_files:
+      - path: "dev/x"
+      - path: "dev-server/x"
+      - path: "a/1"
+      - path: "a-b/1"
+      - path: "a.b/1"
+      - path: "ab/1"
+    stdin: |
+      echo */
+      echo *
+      echo */*
+      echo a*/
+      echo ./*/

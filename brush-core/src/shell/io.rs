@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use crate::{error, extensions, ioutils};
+use crate::{error, extensions, ioutils, jobs};
 
 impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     /// Returns a value that can be used to write to the shell's currently configured
@@ -83,6 +83,16 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     ) -> Result<(), error::Error> {
         use crate::extensions::ErrorFormatter as _;
         let str = self.error_formatter.format_error(err, self);
+
+        // A background job that fails before it starts a program has no program's ID to
+        // give `$!`, and says so when its shell has gone on, as a forked child does.
+        if self
+            .own_background_pid
+            .as_ref()
+            .is_some_and(jobs::BackgroundPid::settle_unused_if_pending)
+        {
+            self.start_order().hold_back();
+        }
         write!(file, "{str}")?;
 
         Ok(())

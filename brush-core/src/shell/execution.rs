@@ -94,8 +94,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             callstack::ScriptCallType::Source,
             source_info,
             args,
-            Ok(program),
-            None,
+            ParsedScript::from(Ok(program)),
             params,
         )
         .await
@@ -139,20 +138,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         opened_file
             .read_to_end(&mut script)
             .map_err(|e| error::ErrorKind::FailedSourcingFile(path.to_owned(), e))?;
-        let (parse_result, before_error) = match std::str::from_utf8(&script) {
-            Ok(script) => {
-                let parse_result = self.parse_script(script, params);
-                let before_error = parse_result
-                    .is_err()
-                    .then(|| self.parse_commands_before_syntax_error(script))
-                    .flatten();
-                (parse_result, before_error)
-            }
-            Err(_) => (self.parse(script.as_slice()), None),
+        let parsed = match std::str::from_utf8(&script) {
+            Ok(script) => self.parse_script(script),
+            Err(_) => ParsedScript::from(self.parse(script.as_slice())),
         };
 
         // As bash does, show the line of an unexpected token after the error.
-        let error_line = match (&parse_result, std::str::from_utf8(&script)) {
+        let error_line = match (&parsed.result, std::str::from_utf8(&script)) {
             (Err(brush_parser::ParseError::ParsingNear(position, _)), Ok(script)) => script
                 .lines()
                 .nth(position.line.saturating_sub(1))
@@ -162,14 +154,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
         self.enter_nested_eval();
         let res = self
-            .run_in_script_frame(
-                call_type,
-                &source_info,
-                args,
-                parse_result,
-                before_error,
-                params,
-            )
+            .run_in_script_frame(call_type, &source_info, args, parsed, params)
             .await;
         self.exit_nested_eval();
         if let Some((line, text)) = error_line {
@@ -185,53 +170,75 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
     /// Parses a script. As in bash, a here-document that the input ends in is ended there,
     /// with a warning.
-    fn parse_script(
-        &mut self,
-        script: &str,
-        params: &ExecutionParameters,
-    ) -> Result<brush_parser::ast::Program, brush_parser::ParseError> {
-        let parse_result = self.parse_string(script);
-        let Err(err) = &parse_result else {
-            return parse_result;
+    ///
+    /// Bash reads a script one command at a time, so it runs the commands before a syntax
+    /// error, or before the command of such a here-document, before it reports either.
+    fn parse_script(&mut self, script: &str) -> ParsedScript<brush_parser::ast::Program> {
+        let result = self.parse_string(script);
+        let Err(err) = &result else {
+            return ParsedScript::from(result);
         };
-        let Some((closed, warnings)) = close_open_here_documents(script, err) else {
-            return parse_result;
+        let before_error = script.len().saturating_sub(1);
+        let Some(open) = close_open_here_documents(script, err) else {
+            let first = self.parse_commands_before(script, before_error);
+            return ParsedScript {
+                result,
+                first,
+                warnings: None,
+            };
         };
+
         let lines = script.lines().count();
-        let closed_result = match self.parse_string(closed) {
+        let (result, first) = match self.parse_string(open.closed) {
             // The input also ends inside a command, at the script's own last line.
-            Err(brush_parser::ParseError::UnexpectedEndOfFile { command, .. }) => {
+            Err(brush_parser::ParseError::UnexpectedEndOfFile { command, .. }) => (
                 Err(brush_parser::ParseError::UnexpectedEndOfFile {
                     line: lines + 1,
                     command,
-                })
+                }),
+                self.parse_commands_before(script, before_error),
+            ),
+            Err(_) => {
+                let first = self.parse_commands_before(script, before_error);
+                return ParsedScript {
+                    result,
+                    first,
+                    warnings: None,
+                };
             }
-            Err(_) => return parse_result,
-            ok => ok,
+            Ok(mut program) => {
+                let first = self
+                    .parse_commands_before(script, open.first_line_start)
+                    .filter(|first| starts_with(&program, first));
+                if let Some(first) = &first {
+                    program
+                        .complete_commands
+                        .drain(..first.complete_commands.len());
+                }
+                (Ok(program), first)
+            }
         };
-        // bash warns once it reaches the end of the input, at the last line.
-        self.set_current_line(lines);
-        for warning in warnings {
-            let warning = error::Error::from(error::ErrorKind::Warning(warning));
-            let _ = self.display_error(&mut params.stderr(self), &warning);
+        ParsedScript {
+            result,
+            first,
+            // bash warns once it reaches the end of the input, at the last line.
+            warnings: Some((lines, open.warnings)),
         }
-        closed_result
     }
 
-    /// Returns the complete commands on the lines before a script's syntax error.
-    ///
-    /// Bash reads a script one command at a time, so it runs these commands before it
-    /// reports the error.
-    fn parse_commands_before_syntax_error(
+    /// Returns the complete commands on the whole lines within the first `limit` bytes of a
+    /// script: those before its syntax error, or before an unfinished here-document.
+    fn parse_commands_before(
         &self,
         script: &str,
+        limit: usize,
     ) -> Option<brush_parser::ast::Program> {
         let options = self.parser_options();
         script
             .match_indices('\n')
             .rev()
             .map(|(line_end, _)| &script[..=line_end])
-            .filter(|prefix| prefix.len() < script.len() && !ends_with_line_continuation(prefix))
+            .filter(|prefix| prefix.len() <= limit && !ends_with_line_continuation(prefix))
             .take(MAX_PREFIX_PARSE_ATTEMPTS)
             .find_map(|prefix| {
                 super::parsing::create_parser(prefix.as_bytes(), &options)
@@ -241,28 +248,34 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .filter(|program| !program.complete_commands.is_empty())
     }
 
-    /// Runs a script that may have failed to parse: first the commands before the syntax
-    /// error, if any, and then the script, or the report of its error.
+    /// Runs a script as bash does, which reads it one command at a time: first the commands
+    /// before a syntax error or an unfinished here-document, then the warnings for such
+    /// here-documents, and then the rest of the script, or the report of its error.
     async fn run_parsed_script<P: std::borrow::Borrow<brush_parser::ast::Program>>(
         &mut self,
-        parse_result: Result<P, brush_parser::ParseError>,
-        before_error: Option<brush_parser::ast::Program>,
+        script: ParsedScript<P>,
         source_info: &crate::SourceInfo,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        if parse_result.is_err()
-            && let Some(before_error) = before_error
-        {
+        if let Some(first) = script.first {
             let result = self
-                .run_parsed_result(Ok(before_error), source_info, params)
+                .run_parsed_result(Ok(first), source_info, params)
                 .await?;
-            // The script ended before the shell read the line with the error.
+            // The script ended before the shell read the rest of it.
             if !result.is_normal_flow() {
                 return Ok(result);
             }
         }
 
-        self.run_parsed_result(parse_result, source_info, params)
+        if let Some((line, warnings)) = script.warnings {
+            self.set_current_line(line);
+            for warning in warnings {
+                let warning = error::Error::from(error::ErrorKind::Warning(warning));
+                let _ = self.display_error(&mut params.stderr(self), &warning);
+            }
+        }
+
+        self.run_parsed_result(script.result, source_info, params)
             .await
     }
 
@@ -276,7 +289,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// * `call_type` - The type of script call being made.
     /// * `source_info` - Where the script came from, for its call frame and errors.
     /// * `args` - The arguments to pass to the script as positional parameters.
-    /// * `parse_result` - The script's parsed program, or the error parsing it failed with.
+    /// * `script` - The script's parsed program, or the error parsing it failed with.
     /// * `params` - Execution parameters.
     async fn run_in_script_frame<
         S: Into<String>,
@@ -287,13 +300,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         call_type: callstack::ScriptCallType,
         source_info: &crate::SourceInfo,
         args: I,
-        parse_result: Result<P, brush_parser::ParseError>,
-        before_error: Option<brush_parser::ast::Program>,
+        script: ParsedScript<P>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
         let mut result = self
             .enter_script(call_type, source_info, args.map(Into::into))
-            .run_parsed_script(parse_result, before_error, source_info, params)
+            .run_parsed_script(script, source_info, params)
             .await?;
 
         // A `return` that ended the script has been used up at the script's boundary. All
@@ -322,14 +334,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
         let command: String = command.into();
-        let parse_result = self.parse_script(&command, params);
-        let before_error = parse_result
-            .is_err()
-            .then(|| self.parse_commands_before_syntax_error(&command))
-            .flatten();
+        let parsed = self.parse_script(&command);
 
         // As bash does, show the line of an unexpected token after the error.
-        let error_line = match &parse_result {
+        let error_line = match &parsed.result {
             Err(brush_parser::ParseError::ParsingNear(position, _)) => command
                 .lines()
                 .nth(position.line.saturating_sub(1))
@@ -337,9 +345,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             _ => None,
         };
 
-        let result = self
-            .run_parsed_script(parse_result, before_error, source_info, params)
-            .await;
+        let result = self.run_parsed_script(parsed, source_info, params).await;
         if let Some((line, text)) = error_line {
             let source_line =
                 error::Error::from(error::ErrorKind::SyntaxErrorSourceLine(line, text));
@@ -486,12 +492,51 @@ fn ends_with_line_continuation(prefix: &str) -> bool {
     backslashes % 2 == 1
 }
 
+/// A script as parsed, with what bash does before it runs or reports the last of it.
+struct ParsedScript<P> {
+    /// The program to run, or the error parsing the script failed with.
+    result: Result<P, brush_parser::ParseError>,
+    /// The commands to run first, which `result` leaves out: those before a syntax error
+    /// or before the command of an unfinished here-document.
+    first: Option<brush_parser::ast::Program>,
+    /// The warnings for the here-documents the script ends in, and the line they are on.
+    warnings: Option<(usize, Vec<String>)>,
+}
+
+impl<P> From<Result<P, brush_parser::ParseError>> for ParsedScript<P> {
+    fn from(result: Result<P, brush_parser::ParseError>) -> Self {
+        Self {
+            result,
+            first: None,
+            warnings: None,
+        }
+    }
+}
+
+/// A script that ends in here-documents, with those ended.
+struct OpenHereDocuments {
+    /// The script with the missing end tags added.
+    closed: String,
+    /// A warning for each here-document.
+    warnings: Vec<String>,
+    /// Where the line of the first such here-document's tag starts in the script.
+    first_line_start: usize,
+}
+
+/// Returns whether `program` starts with the commands of `first`.
+fn starts_with(program: &brush_parser::ast::Program, first: &brush_parser::ast::Program) -> bool {
+    let commands = &first.complete_commands;
+    program.complete_commands.len() > commands.len()
+        && std::iter::zip(&program.complete_commands, commands)
+            .all(|(command, first)| command.to_string() == first.to_string())
+}
+
 /// Returns `script` with the end tags added that its here-documents lack at the end of the
 /// input, and a warning for each.
 fn close_open_here_documents(
     script: &str,
     err: &brush_parser::ParseError,
-) -> Option<(String, Vec<String>)> {
+) -> Option<OpenHereDocuments> {
     let brush_parser::ParseError::Tokenizing {
         inner: brush_parser::TokenizerError::UnterminatedHereDocuments(tags, positions),
         ..
@@ -512,6 +557,15 @@ fn close_open_here_documents(
         open_documents.push((tag, position));
     }
     let tokens = brush_parser::tokenize_str(&closed).unwrap_or_default();
+    let first_line = open_documents
+        .iter()
+        .filter_map(|(_, position)| position.split(',').next()?.parse::<usize>().ok())
+        .min()?;
+    let first_line_start = script
+        .split_inclusive('\n')
+        .take(first_line.saturating_sub(1))
+        .map(str::len)
+        .sum();
     let warnings = open_documents
         .into_iter()
         .map(|(tag, position)| {
@@ -519,7 +573,11 @@ fn close_open_here_documents(
             format!("here-document at line {line} delimited by end-of-file (wanted `{tag}')")
         })
         .collect();
-    Some((closed, warnings))
+    Some(OpenHereDocuments {
+        closed,
+        warnings,
+        first_line_start,
+    })
 }
 
 /// Returns the line bash names a here-document by: the last line read before its body,

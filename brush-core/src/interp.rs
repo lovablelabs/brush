@@ -280,9 +280,14 @@ impl Execute for ast::CompoundList {
             let run_async = matches!(sep, ast::SeparatorOperator::Async);
 
             if run_async {
-                let background_pid = spawn_async_ao_list_in_task(ao_list, shell, params);
-                // `$!` names the job's first process, so give the job a moment to start it.
-                Box::pin(background_pid.settled()).await;
+                // bash forks here, which gives the jobs started before a moment to run.
+                Box::pin(shell.start_order().yield_to_started()).await;
+                spawn_async_ao_list_in_task(ao_list, shell, params);
+                // The shell goes on first, as after a fork; what reads `$!` waits for the
+                // job's first process. A job's notice shows the ID, so it waits here.
+                if shell.options().interactive {
+                    Box::pin(shell.settle_background_pids()).await;
+                }
 
                 if shell.options().interactive
                     && !shell.is_subshell()
@@ -327,11 +332,78 @@ fn spawn_compound_in_subshell<SE: extensions::ShellExtensions>(
     })
 }
 
+/// Starts a pipeline stage in a shell of its own, as bash's forked stage: it begins when
+/// the stage before it is past its quick start, and an error ends the stage alone.
+/// Returns the stage's task, and what the next stage waits for if there is one.
+///
+/// Not an `async fn`, so the stage's shell takes no room in the pipeline's future.
+fn start_pipeline_stage<SE: extensions::ShellExtensions>(
+    parent: &Shell<SE>,
+    command: &ast::Command,
+    params: ExecutionParameters,
+    start: Option<crate::start_order::StageStart>,
+    has_next: bool,
+) -> (
+    impl Future<Output = tasks::TaskHandle<Result<ExecutionResult, error::Error>>> + use<SE>,
+    Option<crate::start_order::StageStart>,
+) {
+    let mut shell = parent.clone();
+    let command = command.clone();
+    let (began, next_start) = if has_next {
+        let (began, next_start) = shell.start_order().hold_next_stage();
+        (Some(began), Some(next_start))
+    } else {
+        (None, None)
+    };
+
+    let spawner = shell.task_spawner().clone();
+    let task = spawner.spawn_blocking(async move {
+        if let Some(start) = start
+            && let Some(clearance) = start.opened().await
+        {
+            shell.start_order().await_clearance(clearance);
+        }
+        if let Some(began) = began {
+            began.signal();
+        }
+        if shell.is_policy_aborted() {
+            return Err(crate::guard::GuardError::DenyAbort(
+                "session aborted by policy".to_owned(),
+            )
+            .into());
+        }
+
+        let stderr = params.try_stderr(&shell);
+        let context = PipelineExecutionContext {
+            shell: commands::ShellForCommand::ParentShell(&mut shell),
+            process_group_id: None,
+        };
+        let result = match command.execute_in_pipeline(context, params).await {
+            Ok(started) => {
+                shell.release_started();
+                match started.wait().await {
+                    Ok(ExecutionWaitResult::Completed(result)) => Ok(result),
+                    Ok(ExecutionWaitResult::Stopped(_)) => Ok(ExecutionResult::stopped()),
+                    Err(error) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        };
+        shell.release_started();
+
+        match result {
+            Err(error) if matches!(error.kind(), error::ErrorKind::PolicyAborted(_)) => Err(error),
+            result => Ok(shell.end_subshell(result, || stderr)),
+        }
+    });
+    (task, next_start)
+}
+
 fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
     ao_list: &ast::AndOrList,
     shell: &mut Shell<SE>,
     params: &ExecutionParameters,
-) -> jobs::BackgroundPid {
+) {
     let background_pid = jobs::BackgroundPid::default();
 
     // Clone the inputs.
@@ -354,8 +426,12 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
         cloned_params.set_fd(openfiles::OpenFiles::STDIN_FD, null);
     }
 
+    // The job starts when this shell is past where a forked child would be running.
+    let start = shell.start_order().hold_job(cloned_shell.start_order());
+
     // The job runs in a shell of its own, so only its status leaves it.
     let join_handle = shell.task_spawner().spawn(async move {
+        start.opened().await;
         // A signal may have ended the job before it ran anything.
         let result = match cloned_shell.background_job_killed_status() {
             Some(status) => Ok(ExecutionResult::new(status)),
@@ -382,6 +458,7 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
         let result = cloned_shell
             .run_subshell_exit_trap(&cloned_params, result)
             .await;
+        cloned_shell.release_started();
         task_background_pid.end();
         let mut ended =
             cloned_shell.end_subshell(result, || cloned_params.try_stderr(&cloned_shell));
@@ -397,9 +474,7 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
         )
         .with_background_pid(background_pid.clone()),
     );
-    shell.set_last_background_pid(background_pid.clone());
-
-    background_pid
+    shell.set_last_background_pid(background_pid);
 }
 
 #[async_trait::async_trait]
@@ -474,6 +549,9 @@ impl Execute for ast::Pipeline {
         if let Some(killed) = shell.take_held_killed_command() {
             let _ = shell.report_killed_command(&mut params.stderr(shell), &killed);
         }
+
+        // A forked child would be running by now, if this shell has worked for a while.
+        shell.start_order().release_due();
 
         // Capture current timing if so requested.
         let stopwatch = self
@@ -625,6 +703,19 @@ async fn spawn_pipeline_processes(
         pipe_readers.push(None);
     }
 
+    // bash forks the stages one right after the other, so they start together and in
+    // order. Without job control they need nothing from each other, and each is a task.
+    let starts_together = pipeline_len > 1
+        && matches!(
+            params.process_group_policy,
+            ProcessGroupPolicy::SameProcessGroup
+        );
+    if starts_together {
+        // The stages' shells list the jobs started before by their process IDs.
+        Box::pin(shell.fork_with_settled_jobs()).await;
+    }
+    let mut stage_start = None;
+
     for (current_pipeline_index, command) in pipeline.seq.iter().enumerate() {
         if shell.is_policy_aborted() {
             return Err(crate::guard::GuardError::DenyAbort(
@@ -658,6 +749,18 @@ async fn spawn_pipeline_processes(
 
         // The shell reports a stage's failure, so it stands on the stage's line.
         shell.set_current_command(command);
+
+        if starts_together && !run_in_current_shell {
+            let has_next = current_pipeline_index + 1 < pipeline_len;
+            let (task, next_start) =
+                start_pipeline_stage(shell, command, cmd_params, stage_start.take(), has_next);
+            stage_start = next_start;
+            spawn_results.push_back(ExecutionSpawnResult::StartedTask(task.await));
+            continue;
+        }
+        if let Some(start) = stage_start.take() {
+            let _ = start.opened().await;
+        }
 
         // A stage in a shell of its own is a subshell: an error ends the stage
         // alone, reported on the stage's standard error.
@@ -785,6 +888,8 @@ async fn wait_for_pipeline_processes_and_update_status(
         && match (pipeline.seq.as_slice(), process_spawn_results.front()) {
             ([_], Some(ExecutionSpawnResult::StartedProcess(_))) => true,
             ([ast::Command::Compound(ast::CompoundCommand::Subshell(_), _)], _) => true,
+            // A nested shell that ran in this process is a program to bash.
+            ([ast::Command::Simple(_)], Some(ExecutionSpawnResult::Completed(_))) => true,
             _ => false,
         };
 
@@ -1009,6 +1114,10 @@ impl ExecuteBody for ast::CompoundCommand {
                 list.execute(shell, params).await
             }
             Self::Subshell(ast::SubshellCommand { list, .. }) => {
+                // bash forks here, which gives the jobs started before a moment to run. The
+                // subshell lists them by their process IDs.
+                shell.fork_with_settled_jobs().await;
+
                 // Clone off a new subshell, and run the body of the subshell there.
                 // TODO(source-info): Do we need to reset the line number?
                 let mut subshell = shell.clone();
@@ -1021,6 +1130,8 @@ impl ExecuteBody for ast::CompoundCommand {
                 // kills that command kills the subshell: the shell reports the subshell.
                 let killed_last = subshell.take_held_killed_command();
                 let result = Box::pin(subshell.run_subshell_exit_trap(params, result)).await;
+                // A job the subshell started runs by the time bash's subshell has exited.
+                Box::pin(subshell.start_order().yield_to_started()).await;
                 if shell.is_policy_aborted()
                     || matches!(
                         &result,
@@ -1626,6 +1737,11 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         for item in prefix_iter.chain(cmd_name_items.iter()).chain(suffix_iter) {
             match item {
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
+                    // bash forks to run a program, and the child opens the program's files.
+                    if let Some(CommandArg::String(name)) = args.first() {
+                        Box::pin(context.shell.fork_to_run(name)).await;
+                    }
+
                     // Boxed, as the assignments below are, to keep this future small: a
                     // nested command holds one of these for each level.
                     if let Err(e) =
@@ -2744,6 +2860,9 @@ fn setup_process_substitution(
             .map_err(error::Error::from)?;
     }
 
+    // bash forks here: the jobs started before run by now.
+    shell.release_jobs();
+
     // TODO(execute): Don't execute synchronously!
     // Execute in a subshell.
     let mut subshell = shell.clone();
@@ -2768,14 +2887,21 @@ fn setup_process_substitution(
         }
     };
 
-    let running = matches!(kind, ast::ProcessSubstitutionKind::Write)
-        .then(|| shell.track_output_substitution())
-        .flatten();
+    let running = match kind {
+        ast::ProcessSubstitutionKind::Write => shell.track_output_substitution(),
+        ast::ProcessSubstitutionKind::Read => Some(shell.track_input_substitution()),
+    };
+
+    // bash forks it just before the command it is for, and after the one before it.
+    let start = shell
+        .start_order()
+        .hold_substitution(subshell.start_order());
 
     // Asynchronously spawn off the subshell; we intentionally don't block on its
-    // completion.
+    // completion. It runs on a thread of its own: it may block, and its start spins.
     let subshell_cmd = subshell_cmd.to_owned();
-    shell.task_spawner().spawn(async move {
+    let _started = shell.task_spawner().spawn_blocking(async move {
+        start.opened().await;
         // Intentionally ignore the result of the subshell command.
         let _ = subshell_cmd
             .list

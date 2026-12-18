@@ -5,6 +5,7 @@
 
 pub mod arithmetic;
 mod arithmetic_syntax;
+pub mod assoc;
 mod braceexpansion;
 pub mod builtins;
 pub mod callstack;
@@ -42,6 +43,7 @@ mod regex;
 pub mod results;
 mod shell;
 pub mod sourceinfo;
+mod start_order;
 pub mod sys;
 pub mod tasks;
 pub mod terminal;
