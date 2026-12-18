@@ -899,6 +899,15 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             .and_then(jobs::BackgroundPid::killed_status)
     }
 
+    /// Returns the exit status to stop with, in a shell of a background job that a signal
+    /// was sent to. A job's shell that is ending after the signal runs on, to its end.
+    pub(crate) fn stopped_by_job_signal(&self) -> Option<u8> {
+        self.own_background_pid
+            .as_ref()
+            .filter(|job| !job.is_ending())
+            .and_then(jobs::BackgroundPid::killed_status)
+    }
+
     /// Records a process this shell started, for the background job it runs, if any.
     pub(crate) fn record_started_process(&self, pid: crate::sys::process::ProcessId) {
         if let Some(background_pid) = &self.own_background_pid {
@@ -938,7 +947,9 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// `is_shell` tells whether this shell goes on as a shell, and does not just run one
     /// program in its own place. In a job that was one program, this shell is then the
     /// job's shell: the job's signals are for its traps.
-    pub fn join_background_job(&mut self, job: jobs::BackgroundPid, is_shell: bool) {
+    ///
+    /// Returns whether this shell is the job's shell.
+    pub fn join_background_job(&mut self, job: jobs::BackgroundPid, is_shell: bool) -> bool {
         self.traps.ignore_from_entry(job.ignored_signals());
         self.owns_background_job = !job.is_shell();
         if is_shell && self.owns_background_job {
@@ -946,6 +957,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         }
         self.own_background_pid = Some(job);
         self.sync_background_job_traps();
+        self.owns_background_job
     }
 
     /// Returns the background job this shell is the shell of: the job's signals are for
@@ -961,6 +973,12 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         if let Some(job) = self.owned_background_job() {
             job.set_trapped(self.traps.own_signal_dispositions());
         }
+    }
+
+    /// Returns whether the background job this shell is the shell of is one `( ... )`
+    /// command.
+    pub(crate) const fn background_job_is_subshell(&self) -> bool {
+        self.background_job_is_subshell
     }
 
     /// Records that the background job this shell is the shell of is one `( ... )` command.

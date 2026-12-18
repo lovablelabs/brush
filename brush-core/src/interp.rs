@@ -272,7 +272,7 @@ impl Execute for ast::CompoundList {
             }
             // A background job that was sent a signal stops here, as its subshell would
             // have ended in bash.
-            if let Some(status) = shell.background_job_killed_status() {
+            if let Some(status) = shell.stopped_by_job_signal() {
                 let mut killed = ExecutionResult::new(status);
                 killed.next_control_flow = ExecutionControlFlow::ExitShell;
                 return Ok(killed);
@@ -429,6 +429,59 @@ pub(crate) fn is_one_program(
         })
 }
 
+/// How long a background job's shell has to notice the signal that ends it.
+const KILLED_JOB_NOTICE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Runs the commands of a background job in the job's shell, and then the handlers of the
+/// trapped signals that came during the last one. With `killed`, a signal that ends the
+/// job stops the shell where it is.
+async fn run_job_commands<SE: extensions::ShellExtensions>(
+    ao_list: &ast::AndOrList,
+    shell: &mut Shell<SE>,
+    params: &ExecutionParameters,
+    killed: Option<&jobs::BackgroundPid>,
+) -> Result<ExecutionResult, error::Error> {
+    let run = Box::pin(async {
+        let ended = ao_list.execute(shell, params).await?;
+        if ended.is_exit() || !shell.has_caught_job_signal() {
+            return Ok(ended);
+        }
+        Ok(shell.run_caught_job_traps(params).await?.unwrap_or(ended))
+    });
+    let Some(job) = killed else {
+        return run.await;
+    };
+    tokio::select! {
+        ended = run => ended,
+        status = job.killed() => Ok(ExecutionResult::new(status)),
+    }
+}
+
+/// Runs the commands of a subshell. The subshell of a `( ... ) &` job is the job's shell: a
+/// signal that ends the job stops it where it is.
+async fn run_subshell_commands<SE: extensions::ShellExtensions>(
+    list: &ast::CompoundList,
+    subshell: &mut Shell<SE>,
+    params: &ExecutionParameters,
+) -> Result<ExecutionResult, error::Error> {
+    let Some(job) = subshell.owned_background_job().cloned() else {
+        return list.execute(subshell, params).await;
+    };
+    let ended = tokio::select! {
+        ended = list.execute(subshell, params) => ended,
+        status = job.killed() => {
+            let mut ended = ExecutionResult::new(status);
+            ended.next_control_flow = ExecutionControlFlow::ExitShell;
+            Ok(ended)
+        }
+    };
+    // bash's shell runs its `EXIT` trap when a signal ends it.
+    if job.killed_status().is_some() {
+        job.mark_ending();
+    }
+    ended
+}
+
 fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
     ao_list: &ast::AndOrList,
     shell: &mut Shell<SE>,
@@ -476,28 +529,28 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
         cloned_shell.set_background_job_is_subshell();
     }
 
+    // A signal ends a job's shell whatever the shell is doing. The subshell of a job that
+    // is one `( ... )` ends itself.
+    let ends_on_signal = job_is_shell && !cloned_shell.background_job_is_subshell();
+
+    let watched_job = background_pid.clone();
+
     // The job runs in a shell of its own, so only its status leaves it.
-    let body = shell.task_spawner().spawn(async move {
+    let mut body = shell.task_spawner().spawn(async move {
         start.opened().await;
         // A signal may have ended the job before it ran anything.
         let result = match cloned_shell.background_job_killed_status() {
             Some(status) => Ok(ExecutionResult::new(status)),
             None => {
-                let ended = cloned_ao_list
-                    .execute(&mut cloned_shell, &cloned_params)
-                    .await;
-                // A trapped signal that came during the last command still has its handler run.
-                match ended {
-                    Ok(ended) if !ended.is_exit() && cloned_shell.has_caught_job_signal() => {
-                        cloned_shell
-                            .run_caught_job_traps(&cloned_params)
-                            .await
-                            .map(|exited| exited.unwrap_or(ended))
-                    }
-                    ended => ended,
-                }
+                let killed = ends_on_signal.then_some(&killed_job);
+                run_job_commands(&cloned_ao_list, &mut cloned_shell, &cloned_params, killed).await
             }
         };
+        // bash's shell runs its `EXIT` trap when a signal ends it.
+        let killed_status = cloned_shell.background_job_killed_status();
+        if killed_status.is_some() {
+            killed_job.mark_ending();
+        }
         // bash's job is its last command, so a signal that kills that command kills the
         // job: `wait` reports it.
         // A signal sent to the job itself kills it the same way.
@@ -505,9 +558,8 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
             .take_held_killed_command()
             .map(|command| command.killed)
             .or_else(|| {
-                let status = cloned_shell.background_job_killed_status()?;
                 Some(crate::results::KilledBy {
-                    signal: i32::from(status) - 128,
+                    signal: i32::from(killed_status?) - 128,
                     core_dumped: false,
                     pid: None,
                 })
@@ -515,6 +567,11 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
         let result = cloned_shell
             .run_subshell_exit_trap(&cloned_params, result)
             .await;
+        // A shell that a signal ended has the signal's status, whatever its trap did.
+        let result = match killed_status.filter(|_| job_is_shell) {
+            Some(status) => result.map(|_| ExecutionResult::new(status)),
+            None => result,
+        };
         cloned_shell.release_started();
         task_background_pid.end();
         let mut ended =
@@ -523,25 +580,32 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
         Ok(ended)
     });
 
-    // A signal ends a job's shell whatever the shell is waiting for. What it was doing
-    // goes on unseen and stops before its next command.
+    // A shell that a signal ends does so on its own, unless it is stuck in a read that
+    // nothing can stop. Such a shell is given up on, and stops before its next command.
     let join_handle = shell.task_spawner().spawn(async move {
         if !job_is_shell {
             return body.await?;
         }
-        tokio::select! {
-            ended = body => ended?,
-            status = killed_job.killed() => {
-                killed_job.end();
-                let mut ended = ExecutionResult::new(status);
-                ended.killed_by = Some(Box::new(crate::results::KilledBy {
-                    signal: i32::from(status) - 128,
-                    core_dumped: false,
-                    pid: None,
-                }));
-                Ok(ended)
+        let status = tokio::select! {
+            ended = &mut body => return ended?,
+            status = watched_job.killed() => status,
+        };
+        loop {
+            match tokio::time::timeout(KILLED_JOB_NOTICE, &mut body).await {
+                Ok(ended) => return ended?,
+                // Its `EXIT` trap takes as long as it takes.
+                Err(_) if watched_job.is_ending() => {}
+                Err(_) => break,
             }
         }
+        watched_job.end();
+        let mut ended = ExecutionResult::new(status);
+        ended.killed_by = Some(Box::new(crate::results::KilledBy {
+            signal: i32::from(status) - 128,
+            core_dumped: false,
+            pid: None,
+        }));
+        Ok(ended)
     });
 
     shell.jobs_mut().add_as_current(
@@ -1204,7 +1268,7 @@ impl ExecuteBody for ast::CompoundCommand {
                 // Handle errors within the subshell context to prevent fatal errors
                 // from propagating to the parent shell — EXCEPT PolicyAborted, which
                 // must terminate the entire shell invocation immediately (PR-04).
-                let result = list.execute(&mut subshell, params).await;
+                let result = Box::pin(run_subshell_commands(list, &mut subshell, params)).await;
                 // bash's subshell replaces itself with its last command, so a signal that
                 // kills that command kills the subshell: the shell reports the subshell.
                 let killed_last = subshell.take_held_killed_command();

@@ -108,6 +108,9 @@ pub struct BackgroundPid {
     /// Whether the job is a shell, and not programs that run in the places of the
     /// processes bash forks for it.
     is_shell: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the job's shell is ending after a signal: what it still runs, such as its
+    /// `EXIT` trap, is not stopped by that signal.
+    ending: Arc<std::sync::atomic::AtomicBool>,
     /// Whether the job ended.
     ended: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -136,6 +139,7 @@ impl BackgroundPid {
         // A signal that ends the job may have come before this process started.
         let signal = *self.killed_by.borrow();
         if signal > 0
+            && !self.is_ending()
             && let Ok(signal) = traps::TrapSignal::try_from(signal)
         {
             let _ = sys::signal::kill_process(pid, signal);
@@ -162,10 +166,20 @@ impl BackgroundPid {
 
     /// Waits until a signal that ends a process is sent to the job, and returns the exit
     /// status the job ends with.
-    pub(crate) async fn killed(&self) -> u8 {
+    pub async fn killed(&self) -> u8 {
         let mut killed_by = self.killed_by.subscribe();
         let _ = killed_by.wait_for(|signal| *signal > 0).await;
         self.killed_status().unwrap_or(128)
+    }
+
+    /// Records that the job's shell is ending after a signal that was sent to the job.
+    pub fn mark_ending(&self) {
+        self.ending.store(true, Ordering::Release);
+    }
+
+    /// Returns whether the job's shell is ending after a signal that was sent to the job.
+    pub fn is_ending(&self) -> bool {
+        self.ending.load(Ordering::Acquire)
     }
 
     /// Records that the job is a shell, which takes the job's signals itself.

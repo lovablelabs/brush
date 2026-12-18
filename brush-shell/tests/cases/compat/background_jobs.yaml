@@ -358,3 +358,38 @@ cases:
       kill %1
       wait %1
       echo "status: $?"
+
+  # bash's shell runs its EXIT trap when a signal ends it, and has the signal's status.
+  - name: "A job's shell runs its EXIT trap when a signal ends it"
+    stdin: |
+      { trap 'echo bye' EXIT; sleep 2; echo never; } &
+      sleep 0.2
+      kill %1
+      wait %1
+      echo "status: $?"
+
+  - name: "A job's subshell that waits runs its EXIT trap when a signal ends it"
+    stdin: |
+      (trap 'echo bye; exit 9' EXIT; sleep 2 & wait; echo never) &
+      sleep 0.2
+      kill %1
+      wait %1
+      echo "status: $?"
+
+  - name: "A function job runs its EXIT trap when a signal ends it"
+    stdin: |
+      f() { trap 'echo bye' EXIT; sleep 2; echo never; }
+      f &
+      sleep 0.2
+      kill %1
+      wait %1
+      echo "status: $?"
+
+  - name: "A killed job does not run the EXIT trap of the shell it came from"
+    stdin: |
+      trap 'echo parent' EXIT
+      { sleep 2; echo never; } &
+      sleep 0.2
+      kill %1
+      wait %1
+      echo "status: $?"
