@@ -348,9 +348,15 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
 
     // The job runs in a shell of its own, so only its status leaves it.
     let join_handle = shell.task_spawner().spawn(async move {
-        let result = cloned_ao_list
-            .execute(&mut cloned_shell, &cloned_params)
-            .await;
+        // A signal may have ended the job before it ran anything.
+        let result = match cloned_shell.background_job_killed_status() {
+            Some(status) => Ok(ExecutionResult::new(status)),
+            None => {
+                cloned_ao_list
+                    .execute(&mut cloned_shell, &cloned_params)
+                    .await
+            }
+        };
         let result = cloned_shell
             .run_subshell_exit_trap(&cloned_params, result)
             .await;

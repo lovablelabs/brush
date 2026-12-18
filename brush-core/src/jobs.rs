@@ -111,6 +111,14 @@ impl BackgroundPid {
             }
             recent.push_back(pid);
         }
+
+        // A signal that ends the job may have come before this process started.
+        let signal = self.killed_by.load(Ordering::Acquire);
+        if signal > 0
+            && let Ok(signal) = traps::TrapSignal::try_from(signal)
+        {
+            let _ = sys::signal::kill_process(pid, signal);
+        }
     }
 
     /// Records that the job ended.
