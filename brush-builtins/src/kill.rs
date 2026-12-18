@@ -156,7 +156,20 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
                     )?;
                     continue;
                 };
-                if signal_zero {
+                if let Some(job) = context
+                    .shell
+                    .jobs_mut()
+                    .job_with_pid(pid)
+                    .filter(|job| job.runs_as_task())
+                {
+                    // The process ID stands for a background job, which is more than the
+                    // one process that has it.
+                    if signal_zero {
+                        job.check_signalable()
+                    } else {
+                        job.kill(trap_signal)
+                    }
+                } else if signal_zero {
                     sys::signal::check_signalable(pid)
                 } else if is_own_process(pid) && !context.shell.is_subshell() {
                     // The shell runs in this process, which must not take the signal itself.

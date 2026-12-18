@@ -60,6 +60,45 @@ pub(crate) const fn continue_stopped_on(signal: traps::TrapSignal) -> bool {
     )
 }
 
+/// Returns the number of the signal if it ends a process that neither handles nor ignores
+/// it.
+pub(crate) const fn ends_process_by_default(signal: traps::TrapSignal) -> Option<i32> {
+    match signal {
+        traps::TrapSignal::Signal(
+            Signal::SIGCHLD
+            | Signal::SIGCONT
+            | Signal::SIGSTOP
+            | Signal::SIGTSTP
+            | Signal::SIGTTIN
+            | Signal::SIGTTOU
+            | Signal::SIGURG
+            | Signal::SIGWINCH,
+        ) => None,
+        traps::TrapSignal::Signal(signal) => Some(signal as i32),
+        _ => None,
+    }
+}
+
+/// Returns whether `pid` is a child of this process. Where the system does not tell, the
+/// answer is yes.
+pub(crate) fn is_own_child(pid: sys::process::ProcessId) -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    // The line is `pid (name) state ppid ...`, and the name can hold any character.
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            let after_name = stat.rsplit_once(')')?.1;
+            after_name
+                .split_ascii_whitespace()
+                .nth(1)?
+                .parse::<u32>()
+                .ok()
+        })
+        .is_some_and(|parent| parent == std::process::id())
+}
+
 fn real_signal(signal: traps::TrapSignal) -> Result<Signal, error::Error> {
     match signal {
         traps::TrapSignal::Signal(signal) => Ok(signal),

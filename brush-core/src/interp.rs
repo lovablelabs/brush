@@ -267,6 +267,13 @@ impl Execute for ast::CompoundList {
                 aborted_res.next_control_flow = ExecutionControlFlow::ExitShell;
                 return Ok(aborted_res);
             }
+            // A background job that was sent a signal stops here, as its subshell would
+            // have ended in bash.
+            if let Some(status) = shell.background_job_killed_status() {
+                let mut killed = ExecutionResult::new(status);
+                killed.next_control_flow = ExecutionControlFlow::ExitShell;
+                return Ok(killed);
+            }
             let run_async = matches!(sep, ast::SeparatorOperator::Async);
 
             if run_async {
@@ -940,6 +947,11 @@ impl Execute for ast::CoprocessCommand {
         let mut child_shell = shell.clone();
         child_shell.options_mut().interactive = false;
 
+        // The coprocess must not hold the shell's ends of its own pipes: it would never
+        // read the end of its input.
+        child_shell.open_files_mut().remove_fd(stdout_fd);
+        child_shell.open_files_mut().remove_fd(stdin_fd);
+
         // Setup redirection for the coprocess's shell's stdin/stdout.
         let mut child_params = params.clone();
         child_params
@@ -1462,7 +1474,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                             // This *looks* like an assignment, but it's really a string we should
                             // fully treat as a regular looking
                             // argument.
-                            let mut next_args = expansion::full_expand_and_split_word(
+                            let mut next_args = expansion::full_expand_and_split_argument(
                                 &mut context.shell,
                                 &expansion_params,
                                 word,
@@ -1477,7 +1489,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 }
                 CommandPrefixOrSuffixItem::Word(arg) => {
                     last_word_end = arg.loc.as_ref().map(|loc| loc.end.byte_offset);
-                    let mut next_args = expansion::full_expand_and_split_word(
+                    let mut next_args = expansion::full_expand_and_split_argument(
                         &mut context.shell,
                         &expansion_params,
                         arg,
@@ -1724,7 +1736,7 @@ async fn expand_words(
     // N.B. Expansion needs `&mut shell`, so the words have to be expanded in sequence.
     let mut fields = vec![];
     for word in words {
-        fields.extend(expansion::full_expand_and_split_word(shell, params, word).await?);
+        fields.extend(expansion::full_expand_and_split_argument(shell, params, word).await?);
     }
     Ok(fields)
 }
@@ -2072,6 +2084,45 @@ pub(crate) async fn setup_redirect(
 
             let expanded_file_path = expanded_fields.remove(0);
             setup_redirect_output_and_error_to(shell, params, &expanded_file_path, *append)?;
+        }
+
+        ast::IoRedirect::NamedFile(name, kind, target) => {
+            let closes = matches!(
+                target,
+                ast::IoFileRedirectTarget::Duplicate(word) if word.value == "-"
+            );
+            let fd_num = if closes {
+                // `{name}>&-` closes the file descriptor that the variable holds.
+                shell
+                    .env_str(name)
+                    .and_then(|value| value.parse::<ShellFd>().ok())
+                    .ok_or_else(|| error::ErrorKind::AmbiguousRedirect(format!("{{{name}}}")))?
+            } else {
+                // As in bash, the shell picks a free file descriptor from 10 up.
+                let mut candidate: ShellFd = 10;
+                while params.open_files.contains_fd(candidate)
+                    || shell.open_files().contains_fd(candidate)
+                    || shell
+                        .execution_guard()
+                        .is_some_and(|g| g.is_reserved_fd(candidate))
+                {
+                    candidate += 1;
+                }
+                candidate
+            };
+
+            let numbered = ast::IoRedirect::File(Some(fd_num), kind.clone(), target.clone());
+            Box::pin(setup_redirect(shell, params, &numbered)).await?;
+
+            if !closes {
+                shell.env_mut().update_or_add(
+                    name.as_str(),
+                    ShellValueLiteral::Scalar(fd_num.to_string()),
+                    |_| Ok(()),
+                    EnvironmentLookup::Anywhere,
+                    EnvironmentScope::Global,
+                )?;
+            }
         }
 
         ast::IoRedirect::File(specified_fd_num, kind, target) => {

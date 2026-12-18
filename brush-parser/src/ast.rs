@@ -1539,6 +1539,10 @@ pub type IoFd = i32;
 pub enum IoRedirect {
     /// Redirection to a file.
     File(Option<IoFd>, IoFileRedirectKind, IoFileRedirectTarget),
+    /// Redirection to a file on a file descriptor that the shell picks and stores in the
+    /// named variable (`{name}>file`). With a target that closes a file descriptor
+    /// (`{name}>&-`), it closes the one that the variable holds.
+    NamedFile(String, IoFileRedirectKind, IoFileRedirectTarget),
     /// Redirection from a here-document.
     HereDocument(Option<IoFd>, IoHereDocument),
     /// Redirection from a here-string.
@@ -1565,6 +1569,9 @@ impl Display for IoRedirect {
                 }
 
                 write!(f, "{kind} {target}")?;
+            }
+            Self::NamedFile(name, kind, target) => {
+                write!(f, "{{{name}}}{kind} {target}")?;
             }
             Self::OutputAndError(target, append) => {
                 write!(f, "&>")?;

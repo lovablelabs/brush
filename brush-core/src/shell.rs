@@ -703,6 +703,14 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         self.substitution_depth
     }
 
+    /// Returns the exit status to end with, in the shell of a background job that a signal
+    /// was sent to.
+    pub(crate) fn background_job_killed_status(&self) -> Option<u8> {
+        self.own_background_pid
+            .as_ref()
+            .and_then(jobs::BackgroundPid::killed_status)
+    }
+
     /// Records a process this shell started, for the background job it runs, if any.
     pub(crate) fn record_started_process(&self, pid: crate::sys::process::ProcessId) {
         if let Some(background_pid) = &self.own_background_pid {

@@ -67,6 +67,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
             } else if target_dir.as_os_str().is_empty() {
                 writeln!(context.stderr(), "{}: null directory", context.command_name)?;
                 return Ok(ExecutionResult::general_error());
+            } else if let Some(found) = find_in_cdpath(&context, target_dir) {
+                should_print = true;
+                found
             } else {
                 // TODO(cd): remove clone, and use temporary lifetime extension after rust 1.75
                 target_dir.clone()
@@ -103,9 +106,44 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
         // the directory change is successful, the absolute pathname of the new working
         // directory is written to the standard output.
         if should_print {
-            writeln!(context.stdout(), "{}", target_dir.display())?;
+            writeln!(
+                context.stdout(),
+                "{}",
+                context.shell.working_dir().display()
+            )?;
         }
 
         Ok(ExecutionResult::success())
     }
+}
+
+/// Returns the directory that `CDPATH` gives for a relative `target`, if a named directory
+/// of `CDPATH` holds it. As in bash, `cd` then prints the directory it changed to.
+fn find_in_cdpath(
+    context: &brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
+    target: &std::path::Path,
+) -> Option<PathBuf> {
+    let first = target.components().next()?;
+    if target.is_absolute()
+        || matches!(
+            first,
+            std::path::Component::CurDir | std::path::Component::ParentDir
+        )
+    {
+        return None;
+    }
+    let cdpath = context.shell.env_str("CDPATH")?;
+    for dir in cdpath.split(':') {
+        // An empty entry is the working directory, which `cd` uses without `CDPATH`: it
+        // prints nothing for it.
+        let candidate = if dir.is_empty() {
+            target.to_path_buf()
+        } else {
+            std::path::Path::new(dir).join(target)
+        };
+        if context.shell.absolute_path(&candidate).is_dir() {
+            return (!dir.is_empty()).then_some(candidate);
+        }
+    }
+    None
 }

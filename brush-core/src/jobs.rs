@@ -87,19 +87,73 @@ pub struct BackgroundPid {
     state: Arc<watch::Sender<BackgroundPidState>>,
     /// Whether the job has started its first process, or ended.
     started: Arc<watch::Sender<bool>>,
+    /// The processes the job started last. A signal for the job goes to those that still
+    /// run.
+    recent_processes: Arc<std::sync::Mutex<VecDeque<sys::process::ProcessId>>>,
+    /// The number of a signal sent to the job that ends a process, or 0. The job's shell
+    /// stops before its next command, as the subshell of the job would in bash.
+    killed_by: Arc<AtomicI32>,
+    /// Whether the job ended.
+    ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// How many of the processes a job started last it keeps for a signal to reach.
+const RECENT_PROCESSES: usize = 32;
+
 impl BackgroundPid {
-    /// Records a process the job started; only the first one counts.
+    /// Records a process the job started; the first one gives the job its process ID.
     pub(crate) fn record(&self, pid: sys::process::ProcessId) {
         self.settle(BackgroundPidState::Started(pid));
         self.started.send_replace(true);
+        if let Ok(mut recent) = self.recent_processes.lock() {
+            if recent.len() == RECENT_PROCESSES {
+                recent.pop_front();
+            }
+            recent.push_back(pid);
+        }
     }
 
     /// Records that the job ended.
     pub(crate) fn end(&self) {
         self.settle_unused();
         self.started.send_replace(true);
+        self.ended.store(true, Ordering::Release);
+    }
+
+    /// Returns whether the job ended.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
+    }
+
+    /// Returns the exit status of a job that a signal ended, once one was sent to it.
+    pub(crate) fn killed_status(&self) -> Option<u8> {
+        let signal = self.killed_by.load(Ordering::Acquire);
+        (signal > 0).then(|| 128u8.wrapping_add(u8::try_from(signal).unwrap_or(0)))
+    }
+
+    /// Sends `signal` to the job: to the processes it runs now, and, if the signal ends a
+    /// process, to the job's shell, which stops before its next command.
+    ///
+    /// The job runs as a task of this process, so no process stands for all of it. Its
+    /// process ID is that of its first process, which may have ended long ago.
+    pub(crate) fn deliver(&self, signal: traps::TrapSignal) -> Result<(), error::Error> {
+        if self.has_ended() {
+            return Err(error::ErrorKind::NoSuchProcess.into());
+        }
+        let recent: Vec<_> = self
+            .recent_processes
+            .lock()
+            .map(|recent| recent.iter().copied().collect())
+            .unwrap_or_default();
+        for pid in recent {
+            if sys::signal::is_own_child(pid) {
+                let _ = sys::signal::kill_process(pid, signal);
+            }
+        }
+        if let Some(number) = sys::signal::ends_process_by_default(signal) {
+            self.killed_by.store(number, Ordering::Release);
+        }
+        Ok(())
     }
 
     /// Gives a job that has no process ID yet a number that no process has.
@@ -410,6 +464,11 @@ impl JobManager {
         }
 
         Ok(results)
+    }
+
+    /// Removes the jobs that a `wait` has collected, as bash does once it reported them.
+    pub fn forget_collected(&mut self) {
+        self.sweep_completed_jobs();
     }
 
     fn sweep_completed_jobs(&mut self) -> Vec<Job> {
@@ -724,8 +783,20 @@ impl Job {
         }
     }
 
+    /// Returns whether the job runs as a task of this process, as a background job does.
+    pub const fn runs_as_task(&self) -> bool {
+        self.background_pid.is_some()
+    }
+
     /// Checks whether the job can be signaled.
     pub fn check_signalable(&self) -> Result<(), error::Error> {
+        if let Some(background_pid) = &self.background_pid {
+            return if background_pid.has_ended() {
+                Err(error::ErrorKind::NoSuchProcess.into())
+            } else {
+                Ok(())
+            };
+        }
         if let Some(pgid) = self.own_process_group() {
             sys::signal::check_process_group_signalable(pgid)
         } else if let Some(pid) = self.representative_pid() {
@@ -742,6 +813,9 @@ impl Job {
     ///
     /// * `signal` - The signal to send to the job.
     pub fn kill(&mut self, signal: traps::TrapSignal) -> Result<(), error::Error> {
+        if let Some(background_pid) = &self.background_pid {
+            return background_pid.deliver(signal);
+        }
         if let Some(pgid) = self.own_process_group() {
             sys::signal::kill_process_group(pgid, signal)?;
         } else if let Some(pid) = self.representative_pid() {

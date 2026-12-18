@@ -97,6 +97,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
                     result = ExecutionExitCode::GeneralError.into();
                 }
             }
+            context.shell.jobs_mut().forget_collected();
         } else {
             // Wait for all jobs.
             let jobs = context.shell.jobs_mut().wait_all().await?;

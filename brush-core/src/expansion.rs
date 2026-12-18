@@ -738,6 +738,32 @@ pub(crate) async fn full_expand_and_split_word(
     expander.full_expand_with_splitting(word_str.as_ref()).await
 }
 
+/// Expands an argument of a command, as [`full_expand_and_split_word`] does. As in bash,
+/// an argument that has the form of an assignment (`name=value`) also has a tilde expanded
+/// at the start of its value and after each colon in it: `make PREFIX=~/opt`.
+///
+/// # Arguments
+///
+/// * `shell` - The shell in which to perform expansion.
+/// * `params` - The execution parameters to use during expansion.
+/// * `word_str` - The argument to expand, as a string.
+pub(crate) async fn full_expand_and_split_argument(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    word_str: impl AsRef<str>,
+) -> Result<Vec<String>, error::Error> {
+    let mut expander = WordExpander::new(shell, params, WordKind::Command);
+    expander.expands_assignment_tildes = true;
+    expander.full_expand_with_splitting(word_str.as_ref()).await
+}
+
+/// Returns where the value starts in a word that has the form of an assignment.
+fn assignment_value_start(word: &str) -> Option<usize> {
+    let equals = word.find('=')?;
+    let name = &word[..equals];
+    crate::env::valid_variable_name(name.strip_suffix('+').unwrap_or(name)).then_some(equals + 1)
+}
+
 /// Apply tilde-expansion, parameter expansion, command substitution, and arithmetic expansion;
 /// then perform field splitting and pathname expansion on the result.
 ///
@@ -810,6 +836,9 @@ struct WordExpander<'a, SE: extensions::ShellExtensions> {
     disable_command_substitutions: bool,
     /// Whether to disable pathname expansion (globbing).
     disable_pathname_expansion: bool,
+    /// Whether a word that has the form of an assignment has the tildes of its value
+    /// expanded, as an argument of a command does.
+    expands_assignment_tildes: bool,
 }
 
 impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
@@ -851,6 +880,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             kind: options.kind,
             disable_command_substitutions: !options.execute_command_substitutions,
             disable_pathname_expansion: !options.pathname_expand,
+            expands_assignment_tildes: false,
         }
     }
 
@@ -988,6 +1018,32 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             .set_case_insensitive(self.shell.options().case_insensitive_conditionals))
     }
 
+    /// Expands a word that brace expansion left as written. A word that has the form of
+    /// an assignment has its value expanded as the value of one, where this expander
+    /// does that; as in bash, the results of a brace expansion do not.
+    async fn expand_word_as_written(
+        &mut self,
+        word: &str,
+        context: WordContext,
+    ) -> Result<Expansion, error::Error> {
+        if self.expands_assignment_tildes
+            && word.contains('~')
+            && let Some(value_start) = assignment_value_start(word)
+        {
+            let (name, value) = word.split_at(value_start);
+            let value_context = WordContext {
+                tilde_after_colon: true,
+                ..context
+            };
+            let value = self.basic_expand(value, value_context).await?;
+            return Ok(coalesce_expansions(vec![
+                Expansion::from(ExpansionPiece::UnquotedLiteral(name.to_owned())),
+                value,
+            ]));
+        }
+        self.basic_expand(word, context).await
+    }
+
     /// Expand the word this expander was built for. Brace expansion comes first, as
     /// bash performs it on the word as written before every other expansion; each
     /// result is then a word of its own, which is what keeps the results separate when
@@ -997,7 +1053,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         let context = self.top_level_context();
 
         let Some(brace_words) = self.brace_expand_if_needed(word) else {
-            return self.basic_expand(word, context).await;
+            return self.expand_word_as_written(word, context).await;
         };
 
         tracing::debug!(target: trace_categories::EXPANSION, "  => brace expanded to {brace_words:?}");

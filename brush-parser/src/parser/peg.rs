@@ -555,6 +555,10 @@ peg::parser! {
 
         // N.B. here strings are extensions to the POSIX standard.
         rule io_redirect() -> ast::IoRedirect =
+            non_posix_extensions_enabled() name:io_variable() f:io_file() {
+                    let (kind, target) = f;
+                    ast::IoRedirect::NamedFile(name, kind, target)
+                } /
             n:io_number()? f:io_file() {
                     let (kind, target) = f;
                     ast::IoRedirect::File(n, kind, target)
@@ -738,6 +742,16 @@ peg::parser! {
                 w.parse().map_err(|_| "io number out of range")
             }
 
+        // `{name}` right before a redirection operator: the shell picks the file
+        // descriptor and stores it in the variable.
+        rule io_variable() -> String =
+            [Token::Word(w, name_loc) if is_braced_variable_name(w)]
+            &([Token::Operator(o, redir_loc) if
+                    o.starts_with(['<', '>']) &&
+                    locations_are_contiguous(name_loc, redir_loc)]) {
+                w[1..w.len() - 1].to_owned()
+            }
+
         //
         // Helpers
         //
@@ -784,6 +798,19 @@ fn add_pipe_extension_redirection(c: &mut ast::Command) {
 }
 
 #[inline]
+/// Returns whether `word` is a variable name in braces, as in `{fd}>file`.
+fn is_braced_variable_name(word: &str) -> bool {
+    word.strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .is_some_and(|name| {
+            let mut chars = name.chars();
+            chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
 fn locations_are_contiguous(loc_left: &crate::SourceSpan, loc_right: &crate::SourceSpan) -> bool {
     loc_left.end.byte_offset == loc_right.start.byte_offset
 }
