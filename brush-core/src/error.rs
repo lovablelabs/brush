@@ -16,6 +16,10 @@ pub struct Error {
     /// Whether or not the error should be considered a "fatal" error that would
     /// result in abnormal exit of a non-interactive shell.
     fatal: bool,
+
+    /// Where the error happened, once it has left the command it happened in: the
+    /// name errors are reported under there, and the line of that command.
+    location: Option<(String, Option<usize>)>,
 }
 
 /// Monolithic error type for the shell
@@ -203,6 +207,11 @@ pub enum ErrorKind {
     /// Invalid substitution syntax.
     #[error("bad substitution: {0}")]
     BadSubstitution(String),
+
+    /// Invalid substitution syntax, named by the text it stands in, as bash names
+    /// it: the double-quoted text or the whole word.
+    #[error("{0}: bad substitution")]
+    BadSubstitutionIn(String),
 
     /// An error occurred while creating a child process.
     #[error("failed to create child process")]
@@ -414,6 +423,9 @@ impl From<&ErrorKind> for results::ExecutionExitCode {
             ErrorKind::FunctionNameShadowsSpecialBuiltin { .. } => Self::InvalidUsage,
             ErrorKind::IoError(io_err) => io_err.into(),
             ErrorKind::BuiltinError(inner, ..) => inner.as_exit_code(),
+            ErrorKind::EvalError(crate::arithmetic::EvalError::Expansion(inner)) => {
+                Self::from(&**inner)
+            }
             ErrorKind::PolicyDenied(..) => Self::CannotExecute,
             ErrorKind::PolicyAborted(..) => Self::Custom(125),
             _ => Self::GeneralError,
@@ -445,6 +457,7 @@ where
         Self {
             kind: Box::new(convertible_to_kind.into()),
             fatal: false,
+            location: None,
         }
     }
 }
@@ -469,9 +482,42 @@ impl Error {
         self
     }
 
+    /// Returns the kind of the error, or, for an expansion that failed in an
+    /// arithmetic expression, the kind of that expansion's error.
+    fn expansion_kind(&self) -> &ErrorKind {
+        match self.kind() {
+            ErrorKind::EvalError(crate::arithmetic::EvalError::Expansion(inner)) => {
+                inner.expansion_kind()
+            }
+            kind => kind,
+        }
+    }
+
+    /// Records where the error happened, unless a command nearer to it already has.
+    #[must_use]
+    pub fn located(mut self, name: String, line: Option<usize>) -> Self {
+        if self.location.is_none() {
+            self.location = Some((name, line));
+        }
+        self
+    }
+
+    /// Returns where the error happened, if it has left the command it happened in:
+    /// the name errors are reported under there, and the line of that command.
+    pub fn location(&self) -> Option<(&str, Option<usize>)> {
+        self.location
+            .as_ref()
+            .map(|(name, line)| (name.as_str(), *line))
+    }
+
     /// Returns whether or not this error is fatal.
-    pub const fn is_fatal(&self) -> bool {
+    pub fn is_fatal(&self) -> bool {
+        // An expansion that failed in an arithmetic expression is as fatal as on its own.
         self.fatal
+            || matches!(
+                self.kind(),
+                ErrorKind::EvalError(crate::arithmetic::EvalError::Expansion(inner)) if inner.is_fatal()
+            )
     }
 
     /// Returns a reference to the error kind.
@@ -521,7 +567,7 @@ impl Error {
             && !shell.options().exit_on_nonzero_command_exit
             && !shell.is_subshell()
             && matches!(
-                self.kind(),
+                self.expansion_kind(),
                 ErrorKind::ParameterNullOrUnset(..) | ErrorKind::ExpandingUnsetVariable(..)
             )
             && matches!(next_control_flow, results::ExecutionControlFlow::ExitShell);

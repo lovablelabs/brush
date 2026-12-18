@@ -45,7 +45,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ShoptCommand {
         if self.set && self.unset {
             writeln!(
                 context.stderr(),
-                "{}: cannot set and unset shell options simultaneously",
+                "{}{}: cannot set and unset shell options simultaneously",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(ExecutionResult::general_error());
@@ -143,7 +144,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ShoptCommand {
                 } else {
                     writeln!(
                         context.stderr(),
-                        "{}: {}: invalid shell option name",
+                        "{}{}: {}: invalid shell option name",
+                        context.error_prolog(),
                         context.command_name,
                         option_name
                     )?;

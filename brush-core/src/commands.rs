@@ -90,6 +90,12 @@ impl<SE: ShellExtensions> ExecutionContext<'_, SE> {
         self.params.stderr(self.shell)
     }
 
+    /// Returns the text that goes before an error message the command writes
+    /// itself to the standard error file.
+    pub fn error_prolog(&self) -> String {
+        self.shell.error_prolog()
+    }
+
     /// Returns the file descriptor with the given number. Returns `None`
     /// if the file descriptor is not open.
     ///
@@ -1072,6 +1078,8 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     // Instantiate a subshell to run the command in.
     let mut subshell = shell.clone();
     subshell.enter_substitution();
+    // The substitution's lines continue from the line of the command it is in.
+    subshell.start_nested_lines(None);
 
     // Command substitutions don't inherit errexit by default. Only inherit it when
     // command_subst_inherits_errexit is enabled, otherwise disable errexit in the subshell.

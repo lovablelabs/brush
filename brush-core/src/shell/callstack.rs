@@ -39,7 +39,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// Updates the shell's internal tracking state to reflect that command
     /// string mode is being started.
     pub fn start_command_string_mode(&mut self) {
-        self.call_stack.push_command_string();
+        // Functions defined in a command string name the shell as their source.
+        let source = self
+            .name
+            .clone()
+            .unwrap_or_else(|| "environment".to_owned());
+        self.call_stack.push_command_string(&source);
     }
 
     /// Updates the shell's internal tracking state to reflect that command

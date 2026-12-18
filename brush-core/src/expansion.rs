@@ -593,6 +593,16 @@ enum ParameterState {
 /// * `shell` - The shell in which to perform expansion.
 /// * `params` - The execution parameters to use during expansion.
 /// * `word_str` - The word to expand, as a string.
+/// Names a bad substitution by `text`, the text it stands in, unless text nearer to
+/// it has named it already. Any other error passes through.
+fn name_bad_substitution(err: error::Error, text: &str) -> error::Error {
+    if matches!(err.kind(), error::ErrorKind::BadSubstitution(_)) {
+        error::ErrorKind::BadSubstitutionIn(text.to_owned()).into()
+    } else {
+        err
+    }
+}
+
 pub(crate) async fn basic_expand_pattern(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
@@ -1109,7 +1119,31 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
 
         let mut expansions = Vec::with_capacity(pieces.len());
         for piece in pieces {
-            expansions.push(self.expand_word_piece(piece.piece, context).await?);
+            // A bad substitution is named by the text it stands in: what is between
+            // the double quotes around it, or else the whole word.
+            let quote_len = match &piece.piece {
+                brush_parser::word::WordPiece::DoubleQuotedSequence(_) => 1,
+                brush_parser::word::WordPiece::GettextDoubleQuotedSequence(_) => 2,
+                _ => 0,
+            };
+            let text = if quote_len > 0 {
+                word.get(piece.start_index + quote_len..piece.end_index.saturating_sub(1))
+                    .unwrap_or(word)
+            } else {
+                word
+            };
+            let expansion = self
+                .expand_word_piece(piece.piece, context)
+                .await
+                .map_err(|err| {
+                    if quote_len > 0 {
+                        // Quoted text shows its double quotes without their backslashes.
+                        name_bad_substitution(err, &text.replace("\\\"", "\""))
+                    } else {
+                        name_bad_substitution(err, text)
+                    }
+                })?;
+            expansions.push(expansion);
         }
 
         Ok(coalesce_expansions(expansions))
@@ -1143,7 +1177,10 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             brush_parser::word::parse_double_quoted_text(body, kind, &self.parser_options)?;
 
         let context = WordContext::body();
-        let expansion = self.expand_double_quoted_pieces(pieces, context).await?;
+        let expansion = self
+            .expand_double_quoted_pieces(pieces, context)
+            .await
+            .map_err(|err| name_bad_substitution(err, body))?;
 
         Ok(self.fields_to_string(expansion))
     }
@@ -1806,7 +1843,16 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 // A negative offset counts back from the end of the offset space: -1
                 // addresses the last character or position, or -- for an indexed array --
                 // the highest subscript.
-                let mut expanded_offset = offset.eval(self.shell, self.params, false).await?;
+                // bash names the parameter before an error in the offset or the length.
+                let parameter_name = parameter.to_string();
+                let parameter_name = parameter_name
+                    .trim_start_matches("${")
+                    .trim_end_matches('}')
+                    .to_owned();
+                let mut expanded_offset = offset
+                    .eval(self.shell, self.params, false)
+                    .await
+                    .map_err(|err| err.named(&parameter_name))?;
                 if expanded_offset < 0 {
                     expanded_offset += expanded_parameter.kind.offset_space(expanded_parameter_len);
                 }
@@ -1826,7 +1872,10 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 let expanded_offset = expanded_parameter.kind.offset_to_position(expanded_offset);
 
                 let end_offset = if let Some(length) = length {
-                    let expanded_length = length.eval(self.shell, self.params, false).await?;
+                    let expanded_length = length
+                        .eval(self.shell, self.params, false)
+                        .await
+                        .map_err(|err| err.named(&parameter_name))?;
 
                     if expanded_length < 0 {
                         // For a string, a negative length says where the slice *ends*,

@@ -799,6 +799,33 @@ cases:
       echo "value ${r.get("$k")}"; echo "same line"
       echo "after: $?"
 
+  - name: "LINENO in nested source continues from the line of its command"
+    ignore_stderr: true
+    stdin: |
+      cat > script.sh <<'EOF'
+      x=$(echo $LINENO); echo "$x"
+      y=$(
+        echo $LINENO
+        echo $LINENO
+      ); echo $y
+      eval 'echo $LINENO
+      echo $LINENO'
+      echo `echo $LINENO`
+      trap 'echo "err at $LINENO"' ERR
+      false
+
+      false
+      trap - ERR
+      echo one | echo $LINENO
+      f() {
+        echo $LINENO
+      }
+      f
+      trap 'echo "exit at $LINENO"' EXIT
+      EOF
+      "$0" script.sh
+      rm script.sh
+
   - name: "A bad substitution ends an errexit shell"
     ignore_stderr: true
     stdin: |

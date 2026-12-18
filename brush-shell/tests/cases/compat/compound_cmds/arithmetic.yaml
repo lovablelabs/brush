@@ -16,7 +16,6 @@ cases:
       (( (1) != 0 )) && echo "1 != 0"
 
   - name: "A failed expansion in an arithmetic command ends a script"
-    known_failure: true # TODO(arithmetic): after `(( ${u:?} ))` the script carries on with its next line
     ignore_stderr: true # error wording differs
     stdin: |
       echo '(( ${u:?gone} )) || echo "or-ran"' > script.sh
@@ -33,8 +32,29 @@ cases:
       "$0" script.sh; echo "rc=$?"
       rm script.sh
 
+  - name: "An arithmetic error in an expansion ends the line, from a function too"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      cat > script.sh <<'EOF'
+      f() { echo $((1 +)); echo "in f"; }
+      f; echo "same line"
+      echo "next line: $?"
+      echo $((2 3)); echo "same line"
+      echo "next line: $?"
+      eval 'echo $((4 5))'; echo "after eval: $?"
+      EOF
+      "$0" script.sh; echo "rc=$?"
+      rm script.sh
+
+  - name: "An arithmetic error fails a test or a loop header alone"
+    ignore_stderr: true # error wording differs
+    stdin: |
+      [[ 1 -eq 2+ ]]; echo "test: $?"
+      for ((i = 0; i <; i++)); do echo body; done; echo "loop: $?"
+      if (( 1 + )); then echo yes; else echo no; fi
+      x=5; (( x / 0 )) || echo "caught: $?"
+
   - name: "An error in an arithmetic command fails only that command"
-    known_failure: true # TODO(arithmetic): an error in (( )) drops the rest of the line
     ignore_stderr: true
     stdin: |
       x=2

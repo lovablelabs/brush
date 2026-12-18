@@ -61,7 +61,11 @@ impl CommandCommand {
                 .next()
             else {
                 if self.print_verbose_description {
-                    writeln!(context.stderr(), "command: {name}: not found")?;
+                    writeln!(
+                        context.stderr(),
+                        "{}command: {name}: not found",
+                        context.error_prolog()
+                    )?;
                 }
                 continue;
             };

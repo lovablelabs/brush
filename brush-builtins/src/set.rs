@@ -166,7 +166,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for SetCommand {
                         // Like bash, stop at the bad name: what follows is not applied.
                         writeln!(
                             context.stderr(),
-                            "{}: {name}: invalid option name",
+                            "{}{}: {name}: invalid option name",
+                            context.error_prolog(),
                             context.command_name
                         )?;
                         return Ok(ExecutionExitCode::InvalidUsage.into());

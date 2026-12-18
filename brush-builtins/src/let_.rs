@@ -30,15 +30,16 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for LetCommand {
         if self.exprs.is_empty() {
             writeln!(
                 context.stderr(),
-                "{}: expression expected",
+                "{}{}: expression expected",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(ExecutionResult::general_error());
         }
 
         for expr in &self.exprs {
-            let parsed = brush_parser::arithmetic::parse(expr.as_str())?;
-            let evaluated = parsed.eval(context.shell)?;
+            let evaluated = brush_core::arithmetic::parse(expr.as_str())
+                .and_then(|parsed| parsed.eval(context.shell))?;
 
             if evaluated == 0 {
                 result = ExecutionResult::general_error();

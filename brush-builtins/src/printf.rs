@@ -34,7 +34,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
         {
             writeln!(
                 context.stderr(),
-                "{}: `{invalid}': not a valid identifier",
+                "{}{}: `{invalid}': not a valid identifier",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(ExecutionResult::new(2));
@@ -92,7 +93,8 @@ fn report_invalid_numbers(
     for number in invalid_numbers {
         writeln!(
             context.stderr(),
-            "{}: {number}: invalid number",
+            "{}{}: {number}: invalid number",
+            context.error_prolog(),
             context.command_name
         )?;
     }

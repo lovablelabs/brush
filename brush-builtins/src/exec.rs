@@ -78,7 +78,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
             // As in bash, a shell that is not interactive exits when `exec` finds no command.
             writeln!(
                 context.stderr(),
-                "{}: {}: not found",
+                "{}{}: {}: not found",
+                context.error_prolog(),
                 context.command_name,
                 self.args[0]
             )?;

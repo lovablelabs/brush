@@ -56,6 +56,17 @@ pub trait ErrorFormatter: Clone + Default + Send + Sync + 'static {
         let _ = shell;
         std::format!("error: {error:#}\n")
     }
+
+    /// Returns the text that goes before an error message a builtin writes itself,
+    /// such as the shell's name and the line of the failing command. Empty by default.
+    ///
+    /// # Arguments
+    ///
+    /// * `shell` - The shell context in which the error occurred.
+    fn error_prolog(&self, shell: &Shell<impl extensions::ShellExtensions>) -> String {
+        let _ = shell;
+        String::new()
+    }
 }
 
 /// Default shell error behavior implementation.

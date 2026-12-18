@@ -102,7 +102,11 @@ impl HelpCommand {
         }
 
         if !matched {
-            writeln!(context.stderr(), "No help topics match '{topic_pattern}'")?;
+            writeln!(
+                context.stderr(),
+                "{}No help topics match '{topic_pattern}'",
+                context.error_prolog()
+            )?;
         }
 
         Ok(matched)

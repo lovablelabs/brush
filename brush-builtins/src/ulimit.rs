@@ -549,7 +549,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ULimitCommand {
             if let LimitValue::Invalid(value) = value {
                 writeln!(
                     context.stderr(),
-                    "{}: {value}: invalid number",
+                    "{}{}: {value}: invalid number",
+                    context.error_prolog(),
                     context.command_name
                 )?;
                 return Ok(ExecutionResult::general_error());
@@ -560,7 +561,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ULimitCommand {
             {
                 writeln!(
                     context.stderr(),
-                    "{}: {v}: limit out of range",
+                    "{}{}: {v}: limit out of range",
+                    context.error_prolog(),
                     context.command_name
                 )?;
                 return Ok(ExecutionResult::general_error());

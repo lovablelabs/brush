@@ -4,6 +4,7 @@
 //! See [`docs::migrations`] for guidance on migrating between crate versions.
 
 pub mod arithmetic;
+mod arithmetic_syntax;
 mod braceexpansion;
 pub mod builtins;
 pub mod callstack;

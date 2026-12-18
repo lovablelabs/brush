@@ -47,7 +47,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HashCommand {
             let option = if self.remove { "-d" } else { "-t" };
             writeln!(
                 context.stderr(),
-                "{cmd}: {option}: option requires an argument"
+                "{}{cmd}: {option}: option requires an argument",
+                context.error_prolog()
             )?;
             return Ok(ExecutionResult::general_error());
         }
@@ -57,7 +58,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HashCommand {
         } else if self.remove {
             for name in &self.names {
                 if !context.shell.program_location_cache_mut().unset(name) {
-                    writeln!(context.stderr(), "{cmd}: {name}: not found")?;
+                    writeln!(
+                        context.stderr(),
+                        "{}{cmd}: {name}: not found",
+                        context.error_prolog()
+                    )?;
                     result = ExecutionResult::general_error();
                 }
             }
@@ -85,7 +90,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HashCommand {
                         )?;
                     }
                 } else {
-                    writeln!(context.stderr(), "{cmd}: {name}: not found")?;
+                    writeln!(
+                        context.stderr(),
+                        "{}{cmd}: {name}: not found",
+                        context.error_prolog()
+                    )?;
                     result = ExecutionResult::general_error();
                 }
             }
@@ -98,7 +107,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HashCommand {
                 if is_dir {
                     writeln!(
                         context.stderr(),
-                        "{cmd}: {}: Is a directory",
+                        "{}{cmd}: {}: Is a directory",
+                        context.error_prolog(),
                         path.display()
                     )?;
                     result = ExecutionResult::general_error();
@@ -126,7 +136,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HashCommand {
                     .find_first_executable_in_path_using_cache(name)
                     .is_none()
                 {
-                    writeln!(context.stderr(), "{cmd}: {name}: not found")?;
+                    writeln!(
+                        context.stderr(),
+                        "{}{cmd}: {name}: not found",
+                        context.error_prolog()
+                    )?;
                     result = ExecutionResult::general_error();
                 }
             }

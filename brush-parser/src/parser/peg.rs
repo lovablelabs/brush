@@ -127,7 +127,26 @@ peg::parser! {
             }
 
         pub(crate) rule arithmetic_expression() -> ast::UnexpandedArithmeticExpr =
-            raw_expr:$(arithmetic_expression_piece()*) { ast::UnexpandedArithmeticExpr { value: raw_expr } }
+            raw_expr:$(arithmetic_expression_piece()*) blank:blank_before() {
+                // The expression keeps the blank that ends it, which bash shows in an error.
+                let mut value = raw_expr;
+                if blank && !value.is_empty() {
+                    value.push(' ');
+                }
+                ast::UnexpandedArithmeticExpr { value }
+            }
+
+        // Whether whitespace separates the token at this position from the one before it.
+        rule blank_before() -> bool = #{|input, pos| {
+            let blank = pos > 0
+                && match (input.tokens.get(pos - 1), input.tokens.get(pos)) {
+                    (Some(previous), Some(next)) => {
+                        next.location().start.byte_offset > previous.location().end.byte_offset
+                    }
+                    _ => false,
+                };
+            peg::RuleResult::Matched(pos, blank)
+        }}
 
         rule arithmetic_expression_piece() =
             // Allow a parenthesized expression (with matching opening and closing parens).

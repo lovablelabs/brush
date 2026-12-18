@@ -63,7 +63,12 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for TrapCommand {
                         None => Self::remove_all_handlers(&mut context, signal),
                     },
                     Err(e) => {
-                        writeln!(context.stderr(), "{}: {e}", context.command_name)?;
+                        writeln!(
+                            context.stderr(),
+                            "{}{}: {e}",
+                            context.error_prolog(),
+                            context.command_name
+                        )?;
                         result = ExecutionResult::general_error();
                     }
                 }

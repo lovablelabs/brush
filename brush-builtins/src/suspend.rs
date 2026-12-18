@@ -21,7 +21,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for SuspendCommand {
         context: brush_core::ExecutionContext<'_, SE>,
     ) -> Result<ExecutionResult, Self::Error> {
         if context.shell.options().login_shell && !self.force {
-            writeln!(context.stderr(), "login shell cannot be suspended")?;
+            writeln!(
+                context.stderr(),
+                "{}login shell cannot be suspended",
+                context.error_prolog()
+            )?;
             return Ok(ExecutionExitCode::InvalidUsage.into());
         }
 
@@ -29,7 +33,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for SuspendCommand {
         if !context.shell.options().enable_job_control {
             writeln!(
                 context.stderr(),
-                "{}: cannot suspend: no job control",
+                "{}{}: cannot suspend: no job control",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(ExecutionResult::general_error());

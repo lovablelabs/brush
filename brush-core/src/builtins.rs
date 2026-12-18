@@ -139,7 +139,7 @@ async fn invoke<SE: extensions::ShellExtensions, B: Builtin<SE>>(
             let _ = if usage.is_help() {
                 writeln!(context.stdout(), "{usage}")
             } else {
-                writeln!(context.stderr(), "{usage}")
+                writeln!(context.stderr(), "{}{usage}", context.shell.error_prolog())
             };
             return Ok(results::ExecutionExitCode::InvalidUsage.into());
         }

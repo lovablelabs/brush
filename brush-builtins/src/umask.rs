@@ -41,7 +41,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UmaskCommand {
                 let Some(parsed) = parsed else {
                     writeln!(
                         context.stderr(),
-                        "{}: {mode}: octal number out of range",
+                        "{}{}: {mode}: octal number out of range",
+                        context.error_prolog(),
                         context.command_name
                     )?;
                     return Ok(ExecutionResult::general_error());
@@ -58,7 +59,12 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UmaskCommand {
                         set_umask(new_umask)?;
                     }
                     Err(message) => {
-                        writeln!(context.stderr(), "{}: {message}", context.command_name)?;
+                        writeln!(
+                            context.stderr(),
+                            "{}{}: {message}",
+                            context.error_prolog(),
+                            context.command_name
+                        )?;
                         return Ok(ExecutionResult::general_error());
                     }
                 }

@@ -344,6 +344,80 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             .set_current_pos(cmd.location().map(|span| span.start));
     }
 
+    /// Updates the currently executing command in the shell to `cmd`. Its line is
+    /// the one bash reports: where a simple command's first word ends, which differs
+    /// from where the command starts when that word spans lines.
+    pub fn set_current_command(&mut self, cmd: &brush_parser::ast::Command) {
+        use brush_parser::ast::SourceLocation as _;
+
+        let mut position = cmd.location().map(|span| span.start);
+        if let brush_parser::ast::Command::Simple(simple) = cmd {
+            let first_word = simple
+                .prefix
+                .as_ref()
+                .and_then(|prefix| prefix.0.first())
+                .and_then(|item| item.location())
+                .or_else(|| {
+                    simple
+                        .word_or_name
+                        .as_ref()
+                        .and_then(|word| word.location())
+                });
+            if let (Some(start), Some(first_word)) = (&position, first_word)
+                && first_word.end.line > start.line
+            {
+                let mut end_of_word = (**start).clone();
+                end_of_word.line = first_word.end.line;
+                position = Some(std::sync::Arc::new(end_of_word));
+            }
+        }
+        self.call_stack.set_current_pos(position);
+    }
+
+    /// Moves the currently executing position in the shell to `line`, in the source
+    /// it is already in.
+    pub fn set_current_line(&mut self, line: usize) {
+        let position = self
+            .call_stack
+            .current_frame()
+            .and_then(|frame| frame.current.as_deref())
+            .map_or_else(
+                || crate::SourcePosition {
+                    byte_offset: 0,
+                    line,
+                    column: 1,
+                },
+                |current| crate::SourcePosition {
+                    line,
+                    ..current.clone()
+                },
+            );
+        self.call_stack
+            .set_current_pos(Some(std::sync::Arc::new(position)));
+    }
+
+    /// Runs nested source's lines on from the line of the command that is running,
+    /// until `restore_nested_lines` is given what this returns. `first` is the line
+    /// of the nested source that stands on the command's line; `None` leaves it to
+    /// the first command the nested source runs.
+    pub fn start_nested_lines(
+        &mut self,
+        first: Option<usize>,
+    ) -> Option<crate::callstack::NestedLines> {
+        let outer = self
+            .call_stack
+            .current_frame()
+            .and_then(crate::callstack::Frame::current_line)
+            .unwrap_or(1);
+        self.call_stack
+            .replace_nested_lines(Some(crate::callstack::NestedLines { outer, first }))
+    }
+
+    /// Puts back how lines were numbered before `start_nested_lines`.
+    pub fn restore_nested_lines(&mut self, previous: Option<crate::callstack::NestedLines>) {
+        self.call_stack.replace_nested_lines(previous);
+    }
+
     /// Updates the `$_` shell variable (last-argument of the previous simple
     /// command).
     ///

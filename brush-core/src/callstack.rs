@@ -172,6 +172,21 @@ pub struct Frame {
     pub args: Vec<String>,
     /// Optionally, indicates an additional line offset within the current source context.
     pub current_line_offset: usize,
+    /// Set while the frame runs source nested in a command: a command substitution,
+    /// an `eval` or a trap. Its lines continue from the line of that command.
+    pub nested_lines: Option<NestedLines>,
+}
+
+/// How the lines of source nested in a command map to line numbers: they continue
+/// from the command's own line, as bash counts them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct NestedLines {
+    /// The line number of the nested source's first line.
+    pub outer: usize,
+    /// The line, within the nested source, that `outer` stands for. `None` until
+    /// the first command of the nested source runs, which then defines it.
+    pub first: Option<usize>,
 }
 
 impl Frame {
@@ -231,6 +246,11 @@ impl Frame {
     pub fn current_line(&self) -> Option<usize> {
         let start_line = self.source_info.start.as_ref().map_or(1, |pos| pos.line);
         let current_line = self.current.as_ref().map(|pos| pos.line)?;
+
+        if let Some(nested) = &self.nested_lines {
+            let first = nested.first.unwrap_or(current_line);
+            return Some(nested.outer + current_line.saturating_sub(first));
+        }
 
         Some(start_line.saturating_sub(1) + current_line + self.current_line_offset)
     }
@@ -426,8 +446,22 @@ impl CallStack {
     /// Updates the currently executing position in the top stack frame.
     pub fn set_current_pos(&mut self, position: Option<Arc<crate::SourcePosition>>) {
         if let Some(frame) = self.frames.front_mut() {
+            // The first command of nested source stands on the nested source's first line.
+            if let (Some(nested), Some(position)) = (frame.nested_lines.as_mut(), &position)
+                && nested.first.is_none()
+            {
+                nested.first = Some(position.line);
+            }
             frame.current = position;
         }
+    }
+
+    /// Replaces how the top stack frame numbers the lines of nested source, returning
+    /// what it had before.
+    pub fn replace_nested_lines(&mut self, nested: Option<NestedLines>) -> Option<NestedLines> {
+        self.frames
+            .front_mut()
+            .and_then(|frame| std::mem::replace(&mut frame.nested_lines, nested))
     }
 
     /// Increments the current line offset in the top stack frame by the given delta.
@@ -464,6 +498,7 @@ impl CallStack {
             args: args.into_iter().collect(),
             source_info: source_info.to_owned(),
             current_line_offset: 0,
+            nested_lines: None,
             current: None, // TODO(source-info): fill this out
             entry: None,   // TODO(source-info): fill this out
         });
@@ -487,11 +522,25 @@ impl CallStack {
         let source_info =
             handler.map_or_else(crate::SourceInfo::default, |h| h.source_info.clone());
 
+        // An `ERR`, `DEBUG` or `RETURN` handler's lines continue from the command that
+        // set it off; any other handler's lines start again from 1.
+        let outer = match signal {
+            traps::TrapSignal::Err | traps::TrapSignal::Debug | traps::TrapSignal::Return => self
+                .current_frame()
+                .and_then(Frame::current_line)
+                .unwrap_or(1),
+            traps::TrapSignal::Exit | traps::TrapSignal::Signal(_) => 1,
+        };
+
         self.frames.push_front(Frame {
             frame_type: FrameType::TrapHandler(signal),
             args: vec![],
             source_info,
             current_line_offset: 0,
+            nested_lines: Some(NestedLines {
+                outer,
+                first: Some(1),
+            }),
             current: None, // TODO(source-info): fill this out
             entry: None,   // TODO(source-info): fill this out
         });
@@ -506,18 +555,21 @@ impl CallStack {
             args: vec![],
             source_info: crate::SourceInfo::from("eval"), // TODO(source-info): fill this out
             current_line_offset: 0,
+            nested_lines: None,
             current: None, // TODO(source-info): fill this out
             entry: None,   // TODO(source-info): fill this out
         });
     }
 
-    /// Pushes a new command string frame onto the stack.
-    pub fn push_command_string(&mut self) {
+    /// Pushes a new command string frame onto the stack. `source` names the
+    /// string as the source of the functions it defines: the shell's name.
+    pub fn push_command_string(&mut self, source: &str) {
         self.frames.push_front(Frame {
             frame_type: FrameType::CommandString,
             args: vec![],
-            source_info: crate::SourceInfo::from("environment"),
+            source_info: crate::SourceInfo::from(source),
             current_line_offset: 0,
+            nested_lines: None,
             current: None, // TODO(source-info): fill this out
             entry: None,   // TODO(source-info): fill this out
         });
@@ -529,6 +581,7 @@ impl CallStack {
             frame_type: FrameType::InteractiveSession,
             args: vec![],
             current_line_offset: 0,
+            nested_lines: None,
             source_info: crate::SourceInfo::from("main"),
             current: None, // TODO(source-info): fill this out
             entry: None,   // TODO(source-info): fill this out
@@ -558,6 +611,7 @@ impl CallStack {
             entry: function.definition().location().map(|span| span.start),
             current: None, // TODO(source-info): fill this out
             current_line_offset: 0,
+            nested_lines: None,
         });
 
         self.func_call_depth += 1;

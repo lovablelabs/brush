@@ -33,10 +33,28 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for EvalCommand {
             // pass through the result and honor its requested control flow. eval
             // executes in the current environment, so all control flow (return,
             // exit, break, continue) should propagate.
-            context
+            // The string's lines continue from the line of the `eval` command.
+            let lines = context.shell.start_nested_lines(Some(1));
+            let result = context
                 .shell
                 .run_string(args_concatenated, &source_info, &context.params)
-                .await
+                .await;
+            context.shell.restore_nested_lines(lines);
+            // An expansion error that would end the line ends the string alone.
+            match result {
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        brush_core::ErrorKind::EvalError(_)
+                            | brush_core::ErrorKind::BadSubstitution(_)
+                            | brush_core::ErrorKind::BadSubstitutionIn(_)
+                    ) =>
+                {
+                    context.shell.display_error(&mut context.stderr(), &err)?;
+                    Ok(ExecutionResult::general_error())
+                }
+                result => result,
+            }
         } else {
             Ok(ExecutionResult::success())
         }

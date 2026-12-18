@@ -51,7 +51,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for AliasCommand {
                 } else {
                     writeln!(
                         context.stderr(),
-                        "{}: {alias}: not found",
+                        "{}{}: {alias}: not found",
+                        context.error_prolog(),
                         context.command_name
                     )?;
                     exit_code = ExecutionResult::general_error();

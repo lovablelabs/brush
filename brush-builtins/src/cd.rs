@@ -47,7 +47,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
         if self.target_dirs.len() > 1 {
             writeln!(
                 context.stderr(),
-                "{}: too many arguments",
+                "{}{}: too many arguments",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(ExecutionResult::new(2));
@@ -61,11 +62,16 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
                 if let Some(oldpwd) = context.shell.env_str("OLDPWD") {
                     PathBuf::from(oldpwd.to_string())
                 } else {
-                    writeln!(context.stderr(), "OLDPWD not set")?;
+                    writeln!(context.stderr(), "{}OLDPWD not set", context.error_prolog())?;
                     return Ok(ExecutionResult::general_error());
                 }
             } else if target_dir.as_os_str().is_empty() {
-                writeln!(context.stderr(), "{}: null directory", context.command_name)?;
+                writeln!(
+                    context.stderr(),
+                    "{}{}: null directory",
+                    context.error_prolog(),
+                    context.command_name
+                )?;
                 return Ok(ExecutionResult::general_error());
             } else if let Some(found) = find_in_cdpath(&context, target_dir) {
                 should_print = true;
@@ -79,7 +85,12 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
             if let Some(home_var) = context.shell.env_str("HOME") {
                 PathBuf::from(home_var.to_string())
             } else {
-                writeln!(context.stderr(), "{}: HOME not set", context.command_name)?;
+                writeln!(
+                    context.stderr(),
+                    "{}{}: HOME not set",
+                    context.error_prolog(),
+                    context.command_name
+                )?;
                 return Ok(ExecutionResult::general_error());
             }
         };

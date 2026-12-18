@@ -84,7 +84,11 @@ impl ExportCommand {
                             func.export();
                         }
                     } else {
-                        writeln!(context.stderr(), "{s}: not a function")?;
+                        writeln!(
+                            context.stderr(),
+                            "{}{s}: not a function",
+                            context.error_prolog()
+                        )?;
                         return Ok(ExecutionExitCode::InvalidUsage.into());
                     }
                 }
@@ -159,7 +163,8 @@ impl ExportCommand {
     ) -> Result<ExecutionResult, brush_core::Error> {
         writeln!(
             context.stderr(),
-            "{}: `{word}': not a valid identifier",
+            "{}{}: `{word}': not a valid identifier",
+            context.error_prolog(),
             context.command_name
         )?;
         Ok(ExecutionResult::general_error())
@@ -214,6 +219,7 @@ impl ExportCommand {
             _ => return Err(error),
         };
         // Bash names the builtin only when the `-a` conversion is what failed.
+        write!(context.stderr(), "{}", context.error_prolog())?;
         if self.make_indexed_array {
             write!(context.stderr(), "{}: ", context.command_name)?;
         }

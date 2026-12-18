@@ -49,7 +49,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
         if self.name_interpretation.shell_functions && self.name_interpretation.shell_variables {
             writeln!(
                 context.stderr(),
-                "{}: cannot simultaneously unset a function and a variable",
+                "{}{}: cannot simultaneously unset a function and a variable",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(ExecutionResult::general_error());

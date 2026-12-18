@@ -360,7 +360,8 @@ impl CompleteCommand {
         } else {
             writeln!(
                 context.stderr(),
-                "complete: {}: no completion specification",
+                "{}complete: {}: no completion specification",
+                context.error_prolog(),
                 name.as_str()
             )?;
             Ok(false)
@@ -432,7 +433,12 @@ impl CompleteCommand {
 
             if !result {
                 if context.shell.options().interactive {
-                    writeln!(context.stderr(), "complete: {}: not found", name.as_str())?;
+                    writeln!(
+                        context.stderr(),
+                        "{}complete: {}: not found",
+                        context.error_prolog(),
+                        name.as_str()
+                    )?;
                 } else {
                     // For some reason, this is not supposed to be treated as a failure
                     // in non-interactive execution.
@@ -577,7 +583,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CompOptCommand {
         {
             writeln!(
                 context.stderr(),
-                "compopt: cannot specify names with -D, -E, or -I"
+                "{}compopt: cannot specify names with -D, -E, or -I",
+                context.error_prolog()
             )?;
             return Ok(ExecutionExitCode::InvalidUsage.into());
         }
@@ -622,7 +629,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CompOptCommand {
                 if !found {
                     writeln!(
                         context.stderr(),
-                        "compopt: {}: no completion specification",
+                        "{}compopt: {}: no completion specification",
+                        context.error_prolog(),
                         name.as_str()
                     )?;
                     result = ExecutionResult::general_error();
@@ -646,7 +654,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CompOptCommand {
 
         writeln!(
             context.stderr(),
-            "compopt: not currently executing completion function"
+            "{}compopt: not currently executing completion function",
+            context.error_prolog()
         )?;
         Ok(ExecutionResult::general_error())
     }

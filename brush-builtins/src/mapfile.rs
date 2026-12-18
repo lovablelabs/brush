@@ -70,7 +70,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for MapFileCommand {
         if let Some(origin) = self.origin.iter().find(|origin| **origin < 0) {
             writeln!(
                 context.stderr(),
-                "{}: {origin}: invalid array origin",
+                "{}{}: {origin}: invalid array origin",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(ExecutionExitCode::GeneralError.into());
@@ -81,7 +82,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for MapFileCommand {
             if var.value().is_associative_array() {
                 writeln!(
                     context.stderr(),
-                    "{}: {}: not an indexed array",
+                    "{}{}: {}: not an indexed array",
+                    context.error_prolog(),
                     context.command_name,
                     self.array_var_name
                 )?;

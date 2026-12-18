@@ -35,7 +35,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReturnCommand {
         } else {
             let _ = writeln!(
                 context.stderr(),
-                "return: can only `return' from a function or sourced script"
+                "{}return: can only `return' from a function or sourced script",
+                context.error_prolog()
             );
             Ok(ExecutionExitCode::InvalidUsage.into())
         }

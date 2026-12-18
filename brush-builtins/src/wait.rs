@@ -65,7 +65,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
                     } else {
                         writeln!(
                             context.stderr(),
-                            "{}: {}: no such job",
+                            "{}{}: {}: no such job",
+                            context.error_prolog(),
                             context.command_name,
                             id
                         )?;
@@ -81,7 +82,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
                     } else {
                         writeln!(
                             context.stderr(),
-                            "{}: pid {pid} is not a child of this shell",
+                            "{}{}: pid {pid} is not a child of this shell",
+                            context.error_prolog(),
                             context.command_name
                         )?;
 
@@ -90,7 +92,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for WaitCommand {
                 } else {
                     writeln!(
                         context.stderr(),
-                        "{}: `{id}': not a pid or valid job spec",
+                        "{}{}: `{id}': not a pid or valid job spec",
+                        context.error_prolog(),
                         context.command_name
                     )?;
 

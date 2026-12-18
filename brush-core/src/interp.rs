@@ -230,8 +230,11 @@ impl Execute for ast::Program {
                     let _ = shell.display_error(&mut params.stderr(shell), &err);
                     // As in bash, a bad substitution ends an errexit shell, and a failed
                     // arithmetic expansion does not.
-                    let ends_errexit_shell =
-                        matches!(err.kind(), error::ErrorKind::BadSubstitution(_));
+                    let ends_errexit_shell = matches!(
+                        err.kind(),
+                        error::ErrorKind::BadSubstitution(_)
+                            | error::ErrorKind::BadSubstitutionIn(_)
+                    );
                     result = err.into_result(shell);
                     if ends_errexit_shell {
                         shell.apply_errexit_if_enabled(&mut result);
@@ -631,6 +634,9 @@ async fn spawn_pipeline_processes(
             cmd_params.open_files.set_fd(OpenFiles::STDOUT_FD, writer);
         }
 
+        // The shell reports a stage's failure, so it stands on the stage's line.
+        shell.set_current_command(command);
+
         // A stage in a shell of its own is a subshell: an error ends the stage
         // alone, reported on the stage's standard error.
         let stage_stderr = if run_in_current_shell {
@@ -776,14 +782,26 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
         }
 
         // Updates the shell with information about the currently executing command.
-        pipeline_context.shell.set_current_cmd(self);
+        pipeline_context.shell.set_current_command(self);
 
         match self {
-            Self::Simple(simple) => simple.execute_in_pipeline(pipeline_context, params).await,
+            Self::Simple(simple) => {
+                // An error that leaves the command is reported where it happened.
+                let (name, line) = pipeline_context.shell.error_location();
+                simple
+                    .execute_in_pipeline(pipeline_context, params)
+                    .await
+                    .map_err(|err| err.located(name, line))
+            }
             Self::Compound(compound, redirects) => {
                 // Set up any additional redirects.
                 if let Some(redirects) = redirects {
                     for redirect in &redirects.0 {
+                        // A redirection that fails is reported at the line the
+                        // compound command it is on ends at, where it is written.
+                        if let Some(span) = ast::SourceLocation::location(compound) {
+                            pipeline_context.shell.set_current_line(span.end.line);
+                        }
                         if let Err(e) = Box::pin(setup_redirect(
                             &mut pipeline_context.shell,
                             &mut params,
@@ -907,13 +925,11 @@ impl Execute for ast::CompoundCommand {
             Self::Arithmetic(a) => a.execute(shell, params).await,
             Self::Coprocess(c) => c.execute(shell, params).await,
             Self::ExtendedTest(e) => {
-                let result =
-                    if extendedtests::eval_extended_test_expr(&e.expr, shell, params).await? {
-                        0
-                    } else {
-                        1
-                    };
-                Ok(ExecutionResult::new(result))
+                match extendedtests::eval_extended_test_expr(&e.expr, shell, params).await {
+                    Ok(true) => Ok(ExecutionResult::new(0)),
+                    Ok(false) => Ok(ExecutionResult::new(1)),
+                    Err(err) => fail_arithmetic_command(shell, params, err),
+                }
             }
         }
     }
@@ -939,7 +955,8 @@ impl Execute for ast::CoprocessCommand {
         if !valid_variable_name(&name) {
             writeln!(
                 params.stderr(shell),
-                "coproc {name}: not a valid identifier"
+                "{}`{name}': not a valid identifier",
+                shell.error_prolog()
             )?;
             return Ok(ExecutionExitCode::GeneralError.into());
         }
@@ -1288,7 +1305,10 @@ impl Execute for ast::ArithmeticCommand {
         shell: &mut Shell<impl extensions::ShellExtensions>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        let value = self.expr.eval(shell, params, true).await?;
+        let value = match self.expr.eval(shell, params, true).await {
+            Ok(value) => value,
+            Err(err) => return fail_arithmetic_command(shell, params, err.named("((").into()),
+        };
         let result = if value != 0 {
             ExecutionResult::success()
         } else {
@@ -1301,6 +1321,34 @@ impl Execute for ast::ArithmeticCommand {
     }
 }
 
+/// Reports an error in the arithmetic of a `((`, `[[` or `for ((` command. As in bash,
+/// it fails that command alone, with status 1, where an error in an arithmetic
+/// expansion ends the whole line. Any other error passes through.
+fn fail_arithmetic_command(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    err: error::Error,
+) -> Result<ExecutionResult, error::Error> {
+    match err.kind() {
+        // An expansion in the expression that fails is not the expression's own error.
+        error::ErrorKind::EvalError(
+            arithmetic::EvalError::Named(..)
+            | arithmetic::EvalError::SyntaxError { .. }
+            | arithmetic::EvalError::ParseError(_)
+            | arithmetic::EvalError::DivideByZero
+            | arithmetic::EvalError::DivideByZeroIn(_)
+            | arithmetic::EvalError::NegativeExponent
+            | arithmetic::EvalError::RecursionLimitExceeded,
+        ) => {
+            let _ = shell.display_error(&mut params.stderr(shell), &err);
+            let result = ExecutionResult::general_error();
+            shell.set_last_exit_status(result.exit_code.into());
+            Ok(result)
+        }
+        _ => Err(err),
+    }
+}
+
 #[async_trait::async_trait]
 impl Execute for ast::ArithmeticForClauseCommand {
     async fn execute(
@@ -1310,7 +1358,9 @@ impl Execute for ast::ArithmeticForClauseCommand {
     ) -> Result<ExecutionResult, error::Error> {
         let mut result = ExecutionResult::success();
         if let Some(initializer) = &self.initializer {
-            initializer.eval(shell, params, true).await?;
+            if let Err(err) = initializer.eval(shell, params, true).await {
+                return fail_arithmetic_command(shell, params, err.named("((").into());
+            }
         }
 
         loop {
@@ -1321,8 +1371,14 @@ impl Execute for ast::ArithmeticForClauseCommand {
             }
             if let Some(condition) = &self.condition {
                 // An empty condition (e.g., `for (( ; ; ))`) means "always true".
-                if !condition.value.is_empty() && condition.eval(shell, params, true).await? == 0 {
-                    break;
+                if !condition.value.is_empty() {
+                    match condition.eval(shell, params, true).await {
+                        Ok(0) => break,
+                        Ok(_) => (),
+                        Err(err) => {
+                            return fail_arithmetic_command(shell, params, err.named("((").into());
+                        }
+                    }
                 }
             }
 
@@ -1345,7 +1401,9 @@ impl Execute for ast::ArithmeticForClauseCommand {
             }
 
             if let Some(updater) = &self.updater {
-                updater.eval(shell, params, true).await?;
+                if let Err(err) = updater.eval(shell, params, true).await {
+                    return fail_arithmetic_command(shell, params, err.named("((").into());
+                }
             }
         }
 
@@ -1618,6 +1676,8 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                         err.kind(),
                         error::ErrorKind::ReadonlyVariableNamed(_)
                             | error::ErrorKind::BadSubstitution(_)
+                            | error::ErrorKind::BadSubstitutionIn(_)
+                            | error::ErrorKind::EvalError(_)
                     ) =>
                 {
                     Err(err)

@@ -54,7 +54,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
             } else {
                 writeln!(
                     context.stderr(),
-                    "{}: invalid signal name: {}",
+                    "{}{}: invalid signal name: {}",
+                    context.error_prolog(),
                     context.command_name,
                     signal_name
                 )?;
@@ -74,7 +75,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
                 } else {
                     writeln!(
                         context.stderr(),
-                        "{}: invalid signal number: {}",
+                        "{}{}: invalid signal number: {}",
+                        context.error_prolog(),
                         context.command_name,
                         signal_number
                     )?;
@@ -108,7 +110,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
                     } else {
                         writeln!(
                             context.stderr(),
-                            "{}: {}: invalid signal specification",
+                            "{}{}: {}: invalid signal specification",
+                            context.error_prolog(),
                             context.command_name,
                             possible_sigspec
                         )?;
@@ -139,7 +142,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
                     None => {
                         writeln!(
                             context.stderr(),
-                            "{}: {}: no such job",
+                            "{}{}: {}: no such job",
+                            context.error_prolog(),
                             context.command_name,
                             target
                         )?;
@@ -150,7 +154,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
                 let Ok(pid) = brush_core::int_utils::parse(target.as_str(), 10) else {
                     writeln!(
                         context.stderr(),
-                        "{}: `{}': not a pid or valid job spec",
+                        "{}{}: `{}': not a pid or valid job spec",
+                        context.error_prolog(),
                         context.command_name,
                         target
                     )?;
@@ -197,7 +202,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
                     };
                     writeln!(
                         context.stderr(),
-                        "{}: ({target}) - {reason}",
+                        "{}{}: ({target}) - {reason}",
+                        context.error_prolog(),
                         context.command_name
                     )?;
                 }
@@ -254,7 +260,7 @@ fn print_signals(
                     writeln!(context.stdout(), "{s}")?;
                 }
                 Err(e) => {
-                    writeln!(context.stderr(), "{e}")?;
+                    writeln!(context.stderr(), "{}{e}", context.error_prolog())?;
                     exit_code = ExecutionResult::general_error();
                 }
             }

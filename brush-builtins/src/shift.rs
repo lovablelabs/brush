@@ -25,7 +25,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ShiftCommand {
         if n < 0 {
             writeln!(
                 context.stderr(),
-                "{}: {n}: shift count out of range",
+                "{}{}: {n}: shift count out of range",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(ExecutionResult::general_error());

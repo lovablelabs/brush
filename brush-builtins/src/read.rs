@@ -101,7 +101,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReadCommand {
         }) {
             writeln!(
                 context.stderr(),
-                "{}: `{invalid}': not a valid identifier",
+                "{}{}: `{invalid}': not a valid identifier",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(brush_core::ExecutionResult::general_error());
@@ -113,7 +114,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReadCommand {
             let Some(parsed) = parse_timeout(spec) else {
                 writeln!(
                     context.stderr(),
-                    "{}: {spec}: invalid timeout specification",
+                    "{}{}: {spec}: invalid timeout specification",
+                    context.error_prolog(),
                     context.command_name
                 )?;
                 return Ok(brush_core::ExecutionResult::general_error());

@@ -24,7 +24,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ContinueCommand 
         if self.which_loop <= 0 {
             writeln!(
                 context.stderr(),
-                "{}: {}: loop count out of range",
+                "{}{}: {}: loop count out of range",
+                context.error_prolog(),
                 context.command_name,
                 self.which_loop
             )?;
@@ -35,7 +36,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ContinueCommand 
         if context.shell.loop_depth() == 0 {
             writeln!(
                 context.stderr(),
-                "{}: only meaningful in a `for', `while', or `until' loop",
+                "{}{}: only meaningful in a `for', `while', or `until' loop",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(ExecutionResult::success());

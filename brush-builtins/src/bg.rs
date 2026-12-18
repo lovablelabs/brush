@@ -31,7 +31,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for BgCommand {
                 } else {
                     writeln!(
                         context.stderr(),
-                        "{}: {}: no such job",
+                        "{}{}: {}: no such job",
+                        context.error_prolog(),
                         context.command_name,
                         job_spec
                     )?;
@@ -46,7 +47,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for BgCommand {
             } else {
                 writeln!(
                     context.stderr(),
-                    "{}: {}",
+                    "{}{}: {}",
+                    context.error_prolog(),
                     context.command_name,
                     if context.shell.options().enable_job_control {
                         "no current job"
@@ -76,7 +78,8 @@ fn warn_if_running<SE: brush_core::ShellExtensions>(
     if let Some(id) = running_job_id {
         writeln!(
             context.stderr(),
-            "{}: job {id} already in background",
+            "{}{}: job {id} already in background",
+            context.error_prolog(),
             context.command_name
         )?;
     }

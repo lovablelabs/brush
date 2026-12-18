@@ -88,6 +88,43 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         Ok(())
     }
 
+    /// Returns the text that goes before an error message a builtin writes itself.
+    /// The shell's error formatter decides it.
+    pub fn error_prolog(&self) -> String {
+        use crate::extensions::ErrorFormatter as _;
+        self.error_formatter.error_prolog(self)
+    }
+
+    /// Returns where bash says an error happened: the name it reports errors under,
+    /// and the line of the command that is running, when there is one.
+    ///
+    /// The name is the file of the innermost function or script on the call stack,
+    /// and the shell's own name when there is none.
+    pub fn error_location(&self) -> (String, Option<usize>) {
+        use crate::callstack::FrameType;
+
+        let name = self
+            .call_stack
+            .iter()
+            .find_map(|frame| match &frame.frame_type {
+                FrameType::Function(call) => Some(call.function.source().source.clone()),
+                FrameType::Script(call) => Some(call.source_info.source.clone()),
+                FrameType::TrapHandler(_)
+                | FrameType::Eval
+                | FrameType::CommandString
+                | FrameType::InteractiveSession => None,
+            })
+            .filter(|name| !name.is_empty())
+            .or_else(|| self.current_shell_name().map(|name| name.into_owned()))
+            .unwrap_or_default();
+        let line = self
+            .call_stack
+            .current_frame()
+            .and_then(|frame| frame.current_line());
+
+        (name, line)
+    }
+
     /// Ends a subshell (a `( … )` command, or a pipeline stage that runs in a
     /// shell of its own) with its body's result, returning what leaves it:
     /// its exit status, and nothing else. An error is reported on the

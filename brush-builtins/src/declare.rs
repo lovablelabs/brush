@@ -127,7 +127,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for DeclareCommand {
         if matches!(verb, DeclareVerb::Local) && !context.shell.in_function() {
             writeln!(
                 context.stderr(),
-                "{}: can only be used in a function",
+                "{}{}: can only be used in a function",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(ExecutionResult::general_error());
@@ -174,7 +175,11 @@ impl DeclareCommand {
         let name = match declaration {
             brush_core::CommandArg::String(s) => s,
             brush_core::CommandArg::Assignment(_) => {
-                writeln!(context.stderr(), "declare: {declaration}: not found")?;
+                writeln!(
+                    context.stderr(),
+                    "{}declare: {declaration}: not found",
+                    context.error_prolog()
+                )?;
                 return Ok(false);
             }
         };
@@ -222,7 +227,11 @@ impl DeclareCommand {
 
             Ok(true)
         } else {
-            writeln!(context.stderr(), "declare: {name}: not found")?;
+            writeln!(
+                context.stderr(),
+                "{}declare: {name}: not found",
+                context.error_prolog()
+            )?;
             Ok(false)
         }
     }
@@ -288,7 +297,8 @@ impl DeclareCommand {
         {
             writeln!(
                 context.stderr(),
-                "{}: {name}: cannot destroy array variables in this way",
+                "{}{}: {name}: cannot destroy array variables in this way",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(false);
@@ -305,7 +315,7 @@ impl DeclareCommand {
             && !is_readonly
             && change(&self.make_integer).unwrap_or(is_integer)
         {
-            let parsed = brush_parser::arithmetic::parse(expr.as_str())?;
+            let parsed = brush_core::arithmetic::parse(expr.as_str())?;
             let number = context.shell.eval_arithmetic(&parsed)?;
             initial_value = Some(ShellValueLiteral::Scalar(number.to_string()));
         }
@@ -322,7 +332,8 @@ impl DeclareCommand {
         if !env::valid_variable_name(name.as_str()) {
             writeln!(
                 context.stderr(),
-                "{}: `{name}': not a valid identifier",
+                "{}{}: `{name}': not a valid identifier",
+                context.error_prolog(),
                 context.command_name
             )?;
             return Ok(false);
@@ -397,7 +408,8 @@ impl DeclareCommand {
                 if let Some(kinds) = cannot_convert {
                     writeln!(
                         context.stderr(),
-                        "{}: {name}: cannot convert {kinds} array",
+                        "{}{}: {name}: cannot convert {kinds} array",
+                        context.error_prolog(),
                         context.command_name
                     )?;
                     return Ok(false);

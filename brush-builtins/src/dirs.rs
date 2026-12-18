@@ -102,7 +102,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for DirsCommand {
                     };
                     writeln!(
                         context.stderr(),
-                        "{}: {sign}{n}: directory stack index out of range",
+                        "{}{}: {sign}{n}: directory stack index out of range",
+                        context.error_prolog(),
                         context.command_name
                     )?;
                     return Ok(ExecutionResult::general_error());

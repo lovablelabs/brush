@@ -45,7 +45,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for FgCommand {
             } else {
                 writeln!(
                     context.stderr(),
-                    "{}: {}: no such job",
+                    "{}{}: {}: no such job",
+                    context.error_prolog(),
                     context.command_name,
                     job_spec
                 )?;
@@ -71,7 +72,8 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for FgCommand {
             } else {
                 writeln!(
                     context.stderr(),
-                    "{}: {}",
+                    "{}{}: {}",
+                    context.error_prolog(),
                     context.command_name,
                     if context.shell.options().enable_job_control {
                         "no current job"

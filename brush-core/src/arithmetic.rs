@@ -51,6 +51,60 @@ pub enum EvalError {
     /// Expression recursion level exceeded.
     #[error("expression recursion level exceeded")]
     RecursionLimitExceeded,
+
+    /// An expansion in the expression failed. The error is the expansion's own.
+    #[error("{0}")]
+    Expansion(Box<crate::error::Error>),
+
+    /// A syntax error, worded as bash words it.
+    #[error("{expression}: {message} (error token is \"{token}\")")]
+    SyntaxError {
+        /// The expression, as bash shows it.
+        expression: String,
+        /// What is wrong with it.
+        message: String,
+        /// The text from the last token read to the end of the expression.
+        token: String,
+    },
+
+    /// An error in the expression of a command or a parameter, which bash names
+    /// before the error.
+    #[error("(named {0}) {1}")]
+    Named(String, Box<Self>),
+}
+
+impl EvalError {
+    /// Names the command or the parameter the expression belongs to, which bash
+    /// puts before an error in the expression itself.
+    #[must_use]
+    pub fn named(self, name: &str) -> Self {
+        match self {
+            Self::SyntaxError { .. }
+            | Self::ParseError(_)
+            | Self::DivideByZero
+            | Self::DivideByZeroIn(_)
+            | Self::NegativeExponent => Self::Named(name.to_owned(), Box::new(self)),
+            other => other,
+        }
+    }
+}
+
+/// Parses an arithmetic expression, reporting one that can't be parsed as bash does.
+///
+/// # Arguments
+///
+/// * `expression` - The expression to parse, already expanded.
+pub fn parse(expression: &str) -> Result<ast::ArithmeticExpr, EvalError> {
+    brush_parser::arithmetic::parse(expression).map_err(|_err| {
+        match crate::arithmetic_syntax::describe(expression) {
+            Some(error) => EvalError::SyntaxError {
+                expression: error.expression,
+                message: error.message.to_owned(),
+                token: error.token,
+            },
+            None => EvalError::ParseError(expression.to_owned()),
+        }
+    })
 }
 
 /// Trait implemented by arithmetic expressions that can be evaluated.
@@ -100,11 +154,10 @@ pub(crate) async fn expand_and_eval(
     };
     let expanded_self = expansion::basic_expand_word_with_options(shell, params, expr, &options)
         .await
-        .map_err(|_e| EvalError::FailedToExpandExpression(expr.to_owned()))?;
+        .map_err(|err| EvalError::Expansion(Box::new(err)))?;
 
     // Now parse.
-    let expr = brush_parser::arithmetic::parse(&expanded_self)
-        .map_err(|_e| EvalError::ParseError(expanded_self.clone()))?;
+    let expr = parse(&expanded_self)?;
 
     // Trace if applicable.
     if trace_if_needed && shell.options().print_commands_and_arguments {
@@ -221,8 +274,7 @@ fn deref_lvalue(
         }
     };
 
-    let parsed_value = brush_parser::arithmetic::parse(value_str.as_ref())
-        .map_err(|_err| EvalError::ParseError(value_str.to_string()))?;
+    let parsed_value = parse(value_str.as_ref())?;
 
     // Literals don't need depth tracking — they can't cause recursion.
     // Only increment depth when the parsed value requires further evaluation
