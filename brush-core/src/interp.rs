@@ -536,7 +536,7 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
     let watched_job = background_pid.clone();
 
     // The job runs in a shell of its own, so only its status leaves it.
-    let mut body = shell.task_spawner().spawn(async move {
+    let body = async move {
         start.opened().await;
         // A signal may have ended the job before it ran anything.
         let result = match cloned_shell.background_job_killed_status() {
@@ -578,11 +578,15 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
             cloned_shell.end_subshell(result, || cloned_params.try_stderr(&cloned_shell));
         ended.killed_by = killed.map(Box::new);
         Ok(ended)
-    });
+    };
 
     // A shell that a signal ends does so on its own, unless it is stuck in a read that
     // nothing can stop. Such a shell is given up on, and stops before its next command.
+    let spawner = shell.task_spawner().clone();
     let join_handle = shell.task_spawner().spawn(async move {
+        // The job may block in a read: on a thread of its own it holds up no other task,
+        // such as the process substitution it reads from.
+        let mut body = spawner.spawn_blocking(body).await;
         if !job_is_shell {
             return body.await?;
         }
