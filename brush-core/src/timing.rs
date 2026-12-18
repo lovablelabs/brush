@@ -94,6 +94,21 @@ pub(crate) fn to_local(timestamp: jiff::Timestamp) -> jiff::ZonedDateTime {
     timestamp.to_zoned_datetime(jiff::tz::TimeZone::system())
 }
 
+/// Formats a time, given in seconds since the Unix epoch, with a `strftime`-style format
+/// string. `None`, and a time out of range, mean now.
+///
+/// The time is in the time zone that `time_zone` names, as the `TZ` variable would, or in
+/// the system's when it names none that is known.
+pub fn format_epoch_seconds(seconds: Option<i64>, format: &str, time_zone: Option<&str>) -> String {
+    let timestamp = seconds
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+        .unwrap_or_else(jiff::Timestamp::now);
+    let time_zone = time_zone
+        .and_then(|name| jiff::tz::TimeZone::get(name).ok())
+        .unwrap_or_else(jiff::tz::TimeZone::system);
+    strftime(&timestamp.to_zoned_datetime(time_zone), format)
+}
+
 /// Formats a date/time with a `strftime`-style format string, as the C library does in
 /// the POSIX locale: `%c`, `%x`, `%X`, and `%r` take their POSIX forms, and a directive
 /// that can't be rendered is left as written while the rest of the format is still

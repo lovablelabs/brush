@@ -315,7 +315,6 @@ cases:
       echo **/c.txt
 
   - name: "Globstar recursive matching"
-    known_failure: true
     test_files:
       - path: "a/b/c.txt"
       - path: "a/d.txt"
@@ -407,3 +406,33 @@ cases:
       v='\x'
       echo $v/*
       echo "$v/"*
+
+  - name: "globstar: forms of the double star"
+    test_files:
+      - path: "top.ts"
+      - path: "src/one.ts"
+      - path: "src/deep/two.ts"
+      - path: "src/deep/.hidden.ts"
+      - path: "lib/three.js"
+    stdin: |
+      shopt -s globstar
+      echo **/*.ts
+      echo src/**
+      echo **/
+      echo ./**/*.ts
+      echo */**
+      echo src/**/two.ts **/nomatch
+      shopt -s dotglob
+      echo **/*.ts
+      shopt -u globstar
+      echo **/*.ts
+
+  - name: "globstar: a link to a directory is a match but is not looked in"
+    test_files:
+      - path: "real/file.ts"
+    stdin: |
+      ln -s real link
+      shopt -s globstar
+      echo **/*.ts
+      echo **/
+      echo ./**/*.ts

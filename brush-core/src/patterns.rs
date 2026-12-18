@@ -1,7 +1,11 @@
 //! Shell patterns
 
 use crate::{error, regex, sys, trace_categories};
-use std::{borrow::Cow, collections::VecDeque, path::Path};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
 
 /// Represents a piece of a shell pattern.
 #[derive(Clone, Debug)]
@@ -36,6 +40,8 @@ type PatternWord = Vec<PatternPiece>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FilenameExpansionOptions {
     pub require_dot_in_pattern_to_match_dot_files: bool,
+    /// Whether a `**` path component matches any number of directories (`globstar`).
+    pub match_directories_with_star_star: bool,
 }
 
 /// Result of a pattern expansion, distinguishing "no glob metacharacters" from
@@ -265,7 +271,54 @@ impl Pattern {
             vec![working_dir.to_path_buf()]
         };
 
-        for component in components {
+        let mut used_star_star = false;
+        // Whether a component before the current one was a glob.
+        let mut globbed_before = false;
+        let component_count = components.len();
+        // A final `/`, as in `**/`, leaves an empty last component: it keeps the directories.
+        let ends_in_separator = components
+            .last()
+            .is_some_and(|component| component.iter().all(|piece| piece.as_str().is_empty()));
+        for (index, component) in components.into_iter().enumerate() {
+            // With `globstar`, a `**` component matches any number of directories: none, so
+            // the directory itself; or any directory below it. As the last component it
+            // matches every file below as well.
+            if options.match_directories_with_star_star
+                && matches!(component.as_slice(), [PatternPiece::Pattern(p)] if p == "**")
+            {
+                used_star_star = true;
+                let is_last = index + 1 == component_count
+                    || (ends_in_separator && index + 2 == component_count);
+                let include_dot_entries = !options.require_dot_in_pattern_to_match_dot_files;
+                let current_paths = std::mem::take(&mut paths_so_far);
+                for current_path in current_paths {
+                    let mut below = Vec::new();
+                    // As in bash, a link to a directory counts as a directory to look in,
+                    // but not in the directory the pattern starts in.
+                    collect_entries_below(
+                        &current_path,
+                        !is_last,
+                        include_dot_entries,
+                        index > 0,
+                        &mut below,
+                    );
+                    if !is_last {
+                        paths_so_far.push(current_path);
+                    } else if index > 0 && current_path.is_dir() {
+                        // After a directory, bash also lists the directory itself: as
+                        // `dir/` for `dir/**`, and without the slash after a glob.
+                        paths_so_far.push(if globbed_before {
+                            current_path
+                        } else {
+                            current_path.join("")
+                        });
+                    }
+                    paths_so_far.append(&mut below);
+                }
+                globbed_before = true;
+                continue;
+            }
+
             if !component.iter().any(|piece| {
                 matches!(piece, PatternPiece::Pattern(_))
                     && requires_expansion(piece.as_str(), self.enable_extended_globbing)
@@ -289,6 +342,7 @@ impl Pattern {
                 continue;
             }
 
+            globbed_before = true;
             let current_paths = std::mem::take(&mut paths_so_far);
             for current_path in current_paths {
                 let subpattern = Self::from(&component)
@@ -333,7 +387,7 @@ impl Pattern {
             }
         }
 
-        let results: Vec<_> = paths_so_far
+        let mut results: Vec<_> = paths_so_far
             .into_iter()
             .filter_map(|path| {
                 if let Some(filter) = path_filter
@@ -359,6 +413,14 @@ impl Pattern {
                 Some(path_ref.to_string())
             })
             .collect();
+
+        if used_star_star {
+            // The directory the pattern starts in is not a match itself, and bash sorts the
+            // matches of all directories together.
+            results.retain(|path| !path.is_empty());
+            results.sort();
+            results.dedup();
+        }
 
         tracing::debug!(target: trace_categories::PATTERN, "  => results: {results:?}");
 
@@ -464,6 +526,40 @@ fn remove_pattern_escapes(s: &str) -> String {
 /// Checks whether a string contains glob metacharacters that would trigger
 /// pathname expansion. Delegates to the pattern parser's grammar, which is
 /// the single source of truth for what constitutes a glob metacharacter.
+/// Collects the entries below `dir`, at any depth, for a `**` path component: only the
+/// directories, or the files too. A symbolic link to a directory is not followed; with
+/// `include_directory_links` it is collected as a directory.
+fn collect_entries_below(
+    dir: &Path,
+    directories_only: bool,
+    include_dot_entries: bool,
+    include_directory_links: bool,
+    entries: &mut Vec<PathBuf>,
+) {
+    let Ok(read_dir) = dir.read_dir() else {
+        return;
+    };
+    for entry in read_dir.filter_map(Result::ok) {
+        if !include_dot_entries && entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let is_dir = entry.file_type().is_ok_and(|file_type| file_type.is_dir());
+        let path = entry.path();
+        if is_dir {
+            entries.push(path.clone());
+            collect_entries_below(
+                &path,
+                directories_only,
+                include_dot_entries,
+                include_directory_links,
+                entries,
+            );
+        } else if !directories_only || (include_directory_links && path.is_dir()) {
+            entries.push(path);
+        }
+    }
+}
+
 fn requires_expansion(s: &str, enable_extended_globbing: bool) -> bool {
     brush_parser::pattern::pattern_has_glob_metacharacters(s, enable_extended_globbing)
 }

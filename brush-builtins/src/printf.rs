@@ -40,11 +40,17 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
             return Ok(ExecutionResult::new(2));
         }
 
+        let time_zone = context.shell.env_str("TZ").map(|tz| tz.to_string());
+
         if let Some(variable_name) = self.output_variables.last() {
             // Format to a u8 vector. As in bash, what was formatted before an error is
             // still assigned.
             let mut result: Vec<u8> = vec![];
-            let formatted = format(self.format_and_args.as_slice(), &mut result);
+            let formatted = format(
+                self.format_and_args.as_slice(),
+                time_zone.as_deref(),
+                &mut result,
+            );
 
             // Convert to a string.
             let result_str = String::from_utf8(result).map_err(|_| {
@@ -61,7 +67,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
             .await?;
             formatted?;
         } else {
-            format(self.format_and_args.as_slice(), context.stdout())?;
+            format(
+                self.format_and_args.as_slice(),
+                time_zone.as_deref(),
+                context.stdout(),
+            )?;
             context.stdout().flush()?;
         }
 
@@ -85,14 +95,112 @@ fn valid_output_variable(name: &str, options: &brush_parser::ParserOptions) -> b
     }
 }
 
-fn format(format_and_args: &[String], writer: impl Write) -> Result<(), brush_core::Error> {
+fn format(
+    format_and_args: &[String],
+    time_zone: Option<&str>,
+    writer: impl Write,
+) -> Result<(), brush_core::Error> {
     match format_and_args {
         // Handle format string with arguments using uucore
-        [fmt, args @ ..] => format_via_uucore(fmt, args.iter(), writer),
+        [fmt, args @ ..] => match expand_time_conversions(fmt, args, time_zone) {
+            Some((fmt, args)) => format_via_uucore(&fmt, args.iter(), writer),
+            None => format_via_uucore(fmt, args.iter(), writer),
+        },
         // Handle case with no format string (we shouldn't be able to get here since parsing
         // fails when the format string is missing)
         [] => Err(ErrorKind::PrintfInvalidUsage("missing operand".into()).into()),
     }
+}
+
+/// What a conversion in a format takes from the arguments.
+enum Conversion {
+    /// `%(datefmt)T`: a time in seconds since the epoch, formatted with `datefmt`.
+    Time(String),
+    Number,
+    Text,
+}
+
+/// Rewrites a format that has `%(datefmt)T` conversions, which the formatter doesn't know:
+/// each becomes `%s`, and its argument becomes the formatted time.
+///
+/// As in bash, a missing argument and `-1` mean now, and so does `-2`, which bash takes as
+/// the time the shell started. Returns `None` for a format with no such conversion, or
+/// with a `*` width or precision, which is formatted as it is.
+fn expand_time_conversions(
+    format: &str,
+    args: &[String],
+    time_zone: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    let mut rewritten = String::with_capacity(format.len());
+    let mut conversions = Vec::new();
+    let mut rest = format;
+    while let Some(percent) = rest.find('%') {
+        rewritten.push_str(&rest[..percent]);
+        rest = &rest[percent + 1..];
+        if let Some(after) = rest.strip_prefix('%') {
+            rewritten.push_str("%%");
+            rest = after;
+            continue;
+        }
+
+        let modifiers_len = rest
+            .find(|c: char| !matches!(c, '-' | '+' | ' ' | '#' | '0'..='9' | '.' | '\'' | '*'))
+            .unwrap_or(rest.len());
+        let (modifiers, after) = rest.split_at(modifiers_len);
+        if modifiers.contains('*') {
+            return None;
+        }
+        rewritten.push('%');
+        rewritten.push_str(modifiers);
+
+        if let Some(time) = after.strip_prefix('(')
+            && let Some((date_format, after_time)) = time.split_once(')')
+            && let Some(after_time) = after_time.strip_prefix('T')
+        {
+            rewritten.push('s');
+            conversions.push(Conversion::Time(date_format.to_owned()));
+            rest = after_time;
+        } else {
+            let length_len = after
+                .find(|c: char| !matches!(c, 'h' | 'l' | 'L' | 'q' | 'j' | 'z' | 't'))
+                .unwrap_or(after.len());
+            let conversion = after[length_len..].chars().next();
+            conversions.push(match conversion {
+                Some('d' | 'i' | 'o' | 'u' | 'x' | 'X' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G') => {
+                    Conversion::Number
+                }
+                _ => Conversion::Text,
+            });
+            rest = after;
+        }
+    }
+    rewritten.push_str(rest);
+
+    if !conversions
+        .iter()
+        .any(|conversion| matches!(conversion, Conversion::Time(_)))
+    {
+        return None;
+    }
+
+    // The format is used again while arguments remain, so every use needs all its arguments.
+    let uses = args.len().div_ceil(conversions.len()).max(1);
+    let expanded = (0..uses * conversions.len())
+        .map(|index| {
+            let arg = args.get(index);
+            match &conversions[index % conversions.len()] {
+                Conversion::Time(date_format) => {
+                    let seconds = arg
+                        .and_then(|arg| arg.trim().parse::<i64>().ok())
+                        .filter(|seconds| !matches!(seconds, -1 | -2));
+                    brush_core::timing::format_epoch_seconds(seconds, date_format, time_zone)
+                }
+                Conversion::Number => arg.cloned().unwrap_or_else(|| "0".to_owned()),
+                Conversion::Text => arg.cloned().unwrap_or_default(),
+            }
+        })
+        .collect();
+    Some((rewritten, expanded))
 }
 
 fn format_via_uucore(
