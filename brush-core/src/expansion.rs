@@ -2162,6 +2162,17 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         allow_unset_vars: bool,
         context: WordContext,
     ) -> Result<Expansion, error::Error> {
+        // As in bash, `${!ref}` on a nameref is the name of the variable it refers to.
+        if indirect
+            && let brush_parser::word::Parameter::Named(name) = parameter
+            && let Some((_, var)) = self.shell.env().get_unresolved(name)
+            && var.is_treated_as_nameref()
+        {
+            return Ok(Expansion::from(
+                var.value().to_cow_str(self.shell).into_owned(),
+            ));
+        }
+
         let expansion = self
             .expand_parameter_without_indirect(parameter, allow_unset_vars, context)
             .await?;

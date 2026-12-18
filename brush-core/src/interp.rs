@@ -1002,13 +1002,22 @@ impl Execute for ast::ForClauseCommand {
             }
 
             // Update the variable.
-            shell.env_mut().update_or_add(
-                &self.variable_name,
-                ShellValueLiteral::Scalar(value),
-                |_| Ok(()),
-                EnvironmentLookup::Anywhere,
-                EnvironmentScope::Global,
-            )?;
+            // As in bash, a loop variable that is a nameref is pointed at each word in turn.
+            if let Some(nameref) = shell
+                .env_mut()
+                .get_mut_using_policy(&self.variable_name, EnvironmentLookup::Anywhere)
+                .filter(|var| var.is_treated_as_nameref())
+            {
+                nameref.assign(ShellValueLiteral::Scalar(value), false)?;
+            } else {
+                shell.env_mut().update_or_add(
+                    &self.variable_name,
+                    ShellValueLiteral::Scalar(value),
+                    |_| Ok(()),
+                    EnvironmentLookup::Anywhere,
+                    EnvironmentScope::Global,
+                )?;
+            }
 
             result = self.body.list.execute(shell, params).await?;
             if shell.is_policy_aborted() {
@@ -1912,6 +1921,21 @@ async fn apply_assignment_unnamed(
         EnvironmentLookup::Anywhere,
         EnvironmentLookup::OnlyInCurrent,
     );
+    // An assignment to a nameref goes to the variable it refers to, unless the nameref
+    // itself is readonly.
+    let nameref_target = if required_scope.is_none() {
+        if shell
+            .env()
+            .get_unresolved(variable_name.as_str())
+            .is_some_and(|(_, var)| var.is_treated_as_nameref() && var.is_readonly())
+        {
+            return Err(error::ErrorKind::ReadonlyVariable.into());
+        }
+        shell.env().resolve_nameref(variable_name.as_str())
+    } else {
+        None
+    };
+    let variable_name = nameref_target.as_ref().unwrap_or(variable_name);
     let existing_value = shell
         .env_mut()
         .get_mut_using_policy(variable_name.as_str(), lookup);

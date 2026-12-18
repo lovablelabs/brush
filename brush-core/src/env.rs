@@ -81,6 +81,9 @@ impl Default for ShellEnvironment {
     }
 }
 
+/// The most namerefs followed from one name to the variable it finally refers to.
+const MAX_NAMEREF_DEPTH: usize = 8;
+
 impl ShellEnvironment {
     /// Returns a new shell environment.
     pub fn new() -> Self {
@@ -190,6 +193,21 @@ impl ShellEnvironment {
     ///
     /// * `name` - The name of the variable to retrieve.
     pub fn get<S: AsRef<str>>(&self, name: S) -> Option<(EnvironmentScope, &ShellVariable)> {
+        match self.resolve_nameref(name.as_ref()) {
+            Some(target) => self.get_unresolved(target),
+            None => self.get_unresolved(name),
+        }
+    }
+
+    /// Tries to retrieve the variable with the given name itself, even when it is a nameref.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The name of the variable to retrieve.
+    pub fn get_unresolved<S: AsRef<str>>(
+        &self,
+        name: S,
+    ) -> Option<(EnvironmentScope, &ShellVariable)> {
         // Look through scopes, from the top of the stack on down.
         for (scope_type, map) in self.scopes.iter().rev() {
             if let Some(var) = map.get(name.as_ref()) {
@@ -198,6 +216,35 @@ impl ShellEnvironment {
         }
 
         None
+    }
+
+    /// Returns the name of the variable that a nameref of the given name refers to, through
+    /// any chain of namerefs. Returns `None` when the name is not a nameref, or its value
+    /// names no variable.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The name of the variable that may be a nameref.
+    pub fn resolve_nameref(&self, name: &str) -> Option<String> {
+        let mut target: Option<String> = None;
+        for _ in 0..MAX_NAMEREF_DEPTH {
+            let current = target.as_deref().unwrap_or(name);
+            // The target of a nameref need not exist yet.
+            let Some((_, var)) = self.get_unresolved(current) else {
+                break;
+            };
+            if !var.is_treated_as_nameref() {
+                break;
+            }
+            let ShellValue::String(next) = var.value() else {
+                break;
+            };
+            if next == current || !valid_variable_name(next) {
+                break;
+            }
+            target = Some(next.clone());
+        }
+        target
     }
 
     /// Tries to retrieve a mutable reference to the variable with the given name
@@ -210,9 +257,12 @@ impl ShellEnvironment {
         &mut self,
         name: S,
     ) -> Option<(EnvironmentScope, &mut ShellVariable)> {
+        let resolved = self.resolve_nameref(name.as_ref());
+        let name = resolved.as_deref().unwrap_or(name.as_ref());
+
         // Look through scopes, from the top of the stack on down.
         for (scope_type, map) in self.scopes.iter_mut().rev() {
-            if let Some(var) = map.get_mut(name.as_ref()) {
+            if let Some(var) = map.get_mut(name) {
                 return Some((*scope_type, var));
             }
         }
@@ -372,6 +422,7 @@ impl ShellEnvironment {
         scope_if_creating: EnvironmentScope,
     ) -> Result<(), error::Error> {
         let name = name.into();
+        let name = self.resolve_nameref(&name).unwrap_or(name);
 
         let auto_export = self.export_variables_on_modification;
         if let Some(var) = self.get_mut_using_policy(&name, lookup_policy) {
@@ -412,6 +463,7 @@ impl ShellEnvironment {
         scope_if_creating: EnvironmentScope,
     ) -> Result<(), error::Error> {
         let name = name.into();
+        let name = self.resolve_nameref(&name).unwrap_or(name);
 
         if let Some(var) = self.get_mut_using_policy(&name, lookup_policy) {
             var.assign_at_index(index, value, false)?;

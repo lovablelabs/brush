@@ -48,7 +48,6 @@ cases:
       echo "target: $target"
 
   - name: "readonly target through nameref assignment"
-    known_failure: true
     ignore_stderr: true
     stdin: |
       target="value"

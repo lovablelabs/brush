@@ -1,7 +1,6 @@
 name: "Nameref variables"
 cases:
   - name: "Nameref basic read"
-    known_failure: true
     stdin: |
       target="hello world"
       declare -n ref=target
@@ -9,7 +8,6 @@ cases:
       echo "target: $target"
 
   - name: "Nameref write through reference"
-    known_failure: true
     stdin: |
       target="original"
       declare -n ref=target
@@ -19,7 +17,6 @@ cases:
       echo "ref: $ref"
 
   - name: "Nameref append with +="
-    known_failure: true
     stdin: |
       target="hello"
       declare -n ref=target
@@ -28,7 +25,6 @@ cases:
       echo "ref: $ref"
 
   - name: "Nameref to unset variable"
-    known_failure: true
     stdin: |
       declare -n ref=nonexistent
       echo "ref: '${ref}'"
@@ -38,7 +34,6 @@ cases:
       echo "nonexistent: $nonexistent"
 
   - name: "Nameref reassignment - change target"
-    known_failure: true
     stdin: |
       var1="first"
       var2="second"
@@ -51,7 +46,6 @@ cases:
       echo "ref -> var2: $ref"
 
   - name: "Nameref chained (A -> B -> C)"
-    known_failure: true
     stdin: |
       ultimate="final_value"
       declare -n middle=ultimate
@@ -79,7 +73,6 @@ cases:
       echo "done"
 
   - name: "Nameref in function - pass by reference"
-    known_failure: true
     stdin: |
       modify_var() {
           local -n ref=$1
@@ -92,7 +85,6 @@ cases:
       echo "after: $myvar"
 
   - name: "Nameref in function scope - local nameref to outer var"
-    known_failure: true
     stdin: |
       outer="outer_value"
       inner_func() {
@@ -105,7 +97,6 @@ cases:
       echo "after: $outer"
 
   - name: "Nameref in function - multiple namerefs (swap)"
-    known_failure: true
     stdin: |
       swap() {
           local -n x=$1
@@ -128,7 +119,6 @@ cases:
       declare -p target | grep -o 'x' | head -1 || echo "no export flag"
 
   - name: "Nameref unset through ref removes target"
-    known_failure: true
     stdin: |
       target="value"
       declare -n ref=target
@@ -140,7 +130,6 @@ cases:
       declare -p target 2>/dev/null || echo "target is gone"
 
   - name: "Nameref unset target directly"
-    known_failure: true
     stdin: |
       target="exists"
       declare -n ref=target
@@ -149,7 +138,6 @@ cases:
       echo "ref after unset: '${ref}'"
 
   - name: "Nameref array append with +="
-    known_failure: true
     stdin: |
       target=(a b)
       declare -n ref=target
@@ -159,7 +147,6 @@ cases:
       declare -p target
 
   - name: "Nameref array element unset"
-    known_failure: true
     stdin: |
       target=(a b c d)
       declare -n ref=target
@@ -167,7 +154,6 @@ cases:
       declare -p target
 
   - name: "Nameref array slicing"
-    known_failure: true
     stdin: |
       target=(a b c d e)
       declare -n ref=target
@@ -185,7 +171,6 @@ cases:
       echo "arr[2]: ${arr[2]}"
 
   - name: "Nameref in subshell"
-    known_failure: true
     stdin: |
       target="original"
       declare -n ref=target
@@ -193,7 +178,6 @@ cases:
       echo "outside: $target"
 
   - name: "Nameref in command substitution"
-    known_failure: true
     stdin: |
       target="original"
       declare -n ref=target
@@ -214,7 +198,6 @@ cases:
       declare -p target
 
   - name: "Nameref with set -u and unset target"
-    known_failure: true
     ignore_stderr: true
     stdin: |
       set -u
@@ -231,7 +214,6 @@ cases:
       echo "done"
 
   - name: "Multiple namerefs to same target"
-    known_failure: true
     stdin: |
       target="initial"
       declare -n ref1=target
@@ -261,7 +243,6 @@ cases:
       echo "prefix: ${!ref_@}"
 
   - name: "Nameref with local in nested functions"
-    known_failure: true
     stdin: |
       outer() {
           local myval="outer_value"
@@ -276,7 +257,6 @@ cases:
       outer
 
   - name: "Nameref for-in loop changes target"
-    known_failure: true
     stdin: |
       var1="a"
       var2="b"
@@ -385,7 +365,6 @@ cases:
       declare -p arr
 
   - name: "Nameref chain 4 levels"
-    known_failure: true
     stdin: |
       final="deep"
       declare -n c=final
@@ -406,7 +385,6 @@ cases:
       echo "arr[1]: ${arr[1]}"
 
   - name: "Nameref to associative array - keys and values"
-    known_failure: true
     stdin: |
       declare -A map=([x]=1 [y]=2)
       declare -n ref=map
@@ -423,7 +401,6 @@ cases:
       declare -p target
 
   - name: "Nameref - test -v follows nameref"
-    known_failure: true
     stdin: |
       declare -n ref=nonesuch
       [[ -v ref ]] && echo "set" || echo "unset"
@@ -431,7 +408,6 @@ cases:
       [[ -v ref ]] && echo "set" || echo "unset"
 
   - name: "Nameref to array - length and keys"
-    known_failure: true
     stdin: |
       arr=(a b c d e)
       declare -n ref=arr
@@ -440,14 +416,12 @@ cases:
       echo "elem0len: ${#ref}"
 
   - name: "Nameref with printf -v"
-    known_failure: true
     stdin: |
       declare -n ref=formatted
       printf -v ref "num=%d" 42
       echo "formatted: $formatted"
 
   - name: "Nameref - declare +n removes attribute"
-    known_failure: true
     stdin: |
       target="value"
       declare -n ref=target
@@ -457,7 +431,6 @@ cases:
       declare -p ref
 
   - name: "Nameref to IFS"
-    known_failure: true
     stdin: |
       declare -n ref=IFS
       saved="$IFS"
@@ -466,14 +439,12 @@ cases:
       IFS="$saved"
 
   - name: "Nameref to array - whole array assignment"
-    known_failure: true
     stdin: |
       declare -n ref=myarr
       ref=(x y z)
       declare -p myarr
 
   - name: "Nameref local -n recursive function"
-    known_failure: true
     stdin: |
       count_down() {
           local v=$1
@@ -487,28 +458,24 @@ cases:
       echo "result: $result"
 
   - name: "Nameref to array - negative index access"
-    known_failure: true
     stdin: |
       arr=(a b c d e)
       declare -n ref=arr
       echo "last: ${ref[-1]}"
 
   - name: "Nameref in eval"
-    known_failure: true
     stdin: |
       target="eval_val"
       declare -n ref=target
       eval 'echo "eval: $ref"'
 
   - name: "Nameref in here-string"
-    known_failure: true
     stdin: |
       target="here_data"
       declare -n ref=target
       cat <<< "$ref"
 
   - name: "Nameref in extended test operators"
-    known_failure: true
     stdin: |
       target="abc"
       declare -n ref=target
@@ -517,7 +484,6 @@ cases:
       [[ $ref < bcd ]] && echo "lt ok"
 
   - name: "Nameref to sparse array"
-    known_failure: true
     stdin: |
       declare -a arr
       arr[5]=five
@@ -528,7 +494,6 @@ cases:
       echo "elem5: ${ref[5]}"
 
   - name: "Nameref concurrent writes through two refs"
-    known_failure: true
     stdin: |
       target="init"
       declare -n r1=target
@@ -561,7 +526,6 @@ cases:
       echo "unset: ${ref+SET}"
 
   - name: "Nameref local -n overrides outer nameref"
-    known_failure: true
     stdin: |
       a="A"
       b="B"
@@ -574,7 +538,6 @@ cases:
       echo "outer: $ref"
 
   - name: "Nameref target lowercase transform"
-    known_failure: true
     stdin: |
       declare -l target=""
       declare -n ref=target
@@ -582,7 +545,6 @@ cases:
       echo "target: $target"
 
   - name: "Nameref export -n unexports target"
-    known_failure: true
     stdin: |
       export target="val"
       declare -n ref=target
@@ -590,7 +552,6 @@ cases:
       env | grep "^target=" | head -1 || echo "not exported"
 
   - name: "Nameref to array - push via index"
-    known_failure: true
     stdin: |
       arr=(a b)
       declare -n ref=arr
@@ -662,7 +623,6 @@ cases:
       echo "exit: $?"
 
   - name: "Nameref in case pattern"
-    known_failure: true
     stdin: |
       target="hello"
       declare -n ref=target
@@ -672,7 +632,6 @@ cases:
       esac
 
   - name: "Nameref local shadowing in nested functions"
-    known_failure: true
     stdin: |
       a="A"
       b="B"
@@ -690,7 +649,6 @@ cases:
       echo "a=$a b=$b"
 
   - name: "Nameref to special variable RANDOM"
-    known_failure: true
     stdin: |
       declare -n ref=RANDOM
       r1=$ref
@@ -698,7 +656,6 @@ cases:
       [[ "$r1" != "$r2" ]] && echo "different (dynamic)" || echo "same"
 
   - name: "Nameref for-in loop retargets through iteration"
-    known_failure: true
     stdin: |
       var1="A"
       var2="B"
@@ -714,7 +671,6 @@ cases:
   #
 
   - name: "Nameref declared without value - bare declare -n"
-    known_failure: true
     stdin: |
       declare -n ref
       echo "ref: '${ref}'"
@@ -787,7 +743,6 @@ cases:
   #
 
   - name: "Nameref assignment writes to target not retargets"
-    known_failure: true
     stdin: |
       var1="first"
       var2="second"
@@ -811,7 +766,6 @@ cases:
       declare -p var 2>/dev/null || echo "var is gone"
 
   - name: "Unset vs unset -n on same nameref"
-    known_failure: true
     stdin: |
       target="value"
       declare -n ref=target
@@ -822,7 +776,6 @@ cases:
       echo "target restored: ref=$ref"
 
   - name: "Unset -n then recreate nameref"
-    known_failure: true
     stdin: |
       target="hello"
       declare -n ref=target
@@ -834,7 +787,6 @@ cases:
       echo "recreated: $ref"
 
   - name: "Unset nameref where target is already unset"
-    known_failure: true
     stdin: |
       declare -n ref=nonexistent
       unset ref
@@ -842,7 +794,6 @@ cases:
       declare -p ref 2>/dev/null && echo "ref still exists" || echo "ref gone"
 
   - name: "Unset -n nameref where target is already unset"
-    known_failure: true
     stdin: |
       declare -n ref=nonexistent
       unset -n ref
@@ -850,7 +801,6 @@ cases:
       declare -p ref 2>/dev/null || echo "ref gone"
 
   - name: "Unset -v on nameref removes target"
-    known_failure: true
     stdin: |
       target="value"
       declare -n ref=target
@@ -860,7 +810,6 @@ cases:
       declare -p target 2>/dev/null || echo "target gone"
 
   - name: "Unset nameref in function scope"
-    known_failure: true
     stdin: |
       target="global"
       f() {
@@ -876,7 +825,6 @@ cases:
   #
 
   - name: "Nameref with uppercase attribute -u"
-    known_failure: true
     stdin: |
       declare -u target
       declare -n ref=target
@@ -885,7 +833,6 @@ cases:
       echo "ref: $ref"
 
   - name: "Nameref combined -nx export"
-    known_failure: true
     ignore_stderr: true
     stdin: |
       declare -nx ref=MYVAR
@@ -911,7 +858,6 @@ cases:
       declare -p ref 2>/dev/null
 
   - name: "Declare -rn readonly nameref"
-    known_failure: true
     ignore_stderr: true
     stdin: |
       target="val"
@@ -953,7 +899,6 @@ cases:
   #
 
   - name: "Export through nameref - child sees it"
-    known_failure: true
     stdin: |
       declare -n ref=MY_EXPORT
       ref="exported_value"
@@ -974,7 +919,6 @@ cases:
   #
 
   - name: "Nameref with := assign default creates target"
-    known_failure: true
     stdin: |
       declare -n ref=brand_new
       echo "before: '${brand_new}'"
@@ -991,14 +935,12 @@ cases:
       echo "outer continues"
 
   - name: "Nameref with @E escape"
-    known_failure: true
     stdin: |
       target='hello\tworld\n'
       declare -n ref=target
       echo "E: ${ref@E}"
 
   - name: "Nameref substring with negatives"
-    known_failure: true
     stdin: |
       target="abcdefghij"
       declare -n ref=target
@@ -1008,7 +950,6 @@ cases:
       echo "negative offset len: ${ref: -3:2}"
 
   - name: "Nameref with case modification operators"
-    known_failure: true
     stdin: |
       target="hello world"
       declare -n ref=target
@@ -1018,7 +959,6 @@ cases:
       echo ",,: ${ref,,}"
 
   - name: "Nameref with pattern removal prefix and suffix anchors"
-    known_failure: true
     stdin: |
       target="hello hello hello"
       declare -n ref=target
@@ -1040,7 +980,6 @@ cases:
       echo "top: $top"
 
   - name: "Nameref indirection - ${!ref} on non-nameref"
-    known_failure: true
     stdin: |
       target="value"
       ref=target
@@ -1049,14 +988,12 @@ cases:
       echo "!nref (nameref): ${!nref}"
 
   - name: "Nameref indirection with array nameref keys"
-    known_failure: true
     stdin: |
       arr=(a b c)
       declare -n ref=arr
       echo "!ref[@]: ${!ref[@]}"
 
   - name: "Nameref indirection on nameref to array element"
-    known_failure: true
     stdin: |
       arr=(x y z)
       declare -n ref='arr[1]'
@@ -1091,7 +1028,6 @@ cases:
       done
 
   - name: "Nameref in arithmetic assignment chain"
-    known_failure: true
     stdin: |
       a=0
       b=0
@@ -1105,7 +1041,6 @@ cases:
   #
 
   - name: "Nameref in pipe components"
-    known_failure: true
     stdin: |
       target="pipe_test"
       declare -n ref=target
@@ -1113,7 +1048,6 @@ cases:
       echo "$ref" | { read line; echo "pipe read: $line"; }
 
   - name: "Nameref in trap handler"
-    known_failure: true
     stdin: |
       target="before_trap"
       declare -n ref=target
@@ -1121,7 +1055,6 @@ cases:
       ref="after_trap"
 
   - name: "Nameref in brace group"
-    known_failure: true
     stdin: |
       target="brace"
       declare -n ref=target
@@ -1129,7 +1062,6 @@ cases:
       echo "outside: $target"
 
   - name: "Nameref in while loop"
-    known_failure: true
     stdin: |
       target=0
       declare -n ref=target
@@ -1140,7 +1072,6 @@ cases:
       echo "final target: $target"
 
   - name: "Nameref in until loop"
-    known_failure: true
     stdin: |
       target=3
       declare -n ref=target
@@ -1151,7 +1082,6 @@ cases:
       echo "final target: $target"
 
   - name: "Nameref in here-doc"
-    known_failure: true
     stdin: |
       target="heredoc_value"
       declare -n ref=target
@@ -1161,7 +1091,6 @@ cases:
       EOF
 
   - name: "Nameref in condition of if statement"
-    known_failure: true
     stdin: |
       target=5
       declare -n ref=target
@@ -1173,7 +1102,6 @@ cases:
       fi
 
   - name: "Nameref in background job"
-    known_failure: true
     stdin: |
       target="bg_test"
       declare -n ref=target
@@ -1186,7 +1114,6 @@ cases:
   #
 
   - name: "Nameref in function - target name same as local in caller"
-    known_failure: true
     stdin: |
       f() {
           local val="inner"
@@ -1200,7 +1127,6 @@ cases:
       f
 
   - name: "Nameref scope - same name different targets in nested calls"
-    known_failure: true
     stdin: |
       a="A"
       b="B"
@@ -1219,7 +1145,6 @@ cases:
       echo "a=$a b=$b"
 
   - name: "Nameref in function - ref to caller local"
-    known_failure: true
     stdin: |
       wrapper() {
           local secret="hidden"
@@ -1234,7 +1159,6 @@ cases:
       wrapper
 
   - name: "Nameref in function - local var shadows nameref target"
-    known_failure: true
     stdin: |
       target="global_target"
       f() {
@@ -1248,7 +1172,6 @@ cases:
       echo "global target: $target"
 
   - name: "Nameref - return value pattern via nameref"
-    known_failure: true
     stdin: |
       compute() {
           local -n _result=$1
@@ -1259,7 +1182,6 @@ cases:
       echo "answer: $answer"
 
   - name: "Nameref - multiple out params via namerefs"
-    known_failure: true
     stdin: |
       divide() {
           local -n _quotient=$1
@@ -1273,7 +1195,6 @@ cases:
       echo "17/5 = $q remainder $r"
 
   - name: "Nameref with declare -g in function"
-    known_failure: true
     stdin: |
       f() {
           declare -gn ref=global_target
@@ -1284,7 +1205,6 @@ cases:
       declare -p ref 2>/dev/null && echo "ref exists globally"
 
   - name: "Nameref global pointing to local"
-    known_failure: true
     stdin: |
       declare -n gref=local_var
       f() {
@@ -1310,7 +1230,6 @@ cases:
       echo "done"
 
   - name: "Chain where intermediate target is unset"
-    known_failure: true
     stdin: |
       declare -n top=middle
       declare -n middle=bottom
@@ -1364,7 +1283,6 @@ cases:
       echo "type check: $(( ref >= 0 ? 1 : 0 ))"
 
   - name: "Nameref to FUNCNAME in function"
-    known_failure: true
     stdin: |
       f() {
           local -n ref=FUNCNAME
@@ -1373,7 +1291,6 @@ cases:
       f
 
   - name: "Nameref to BASH_REMATCH"
-    known_failure: true
     stdin: |
       [[ "hello123world" =~ ([0-9]+) ]]
       declare -n ref=BASH_REMATCH
@@ -1381,14 +1298,12 @@ cases:
       echo "group1: ${ref[1]}"
 
   - name: "Nameref to REPLY"
-    known_failure: true
     stdin: |
       declare -n ref=REPLY
       read ref <<< "input_data"
       echo "REPLY: $REPLY"
 
   - name: "Nameref to OPTIND"
-    known_failure: true
     stdin: |
       OPTIND=1
       declare -n ref=OPTIND
@@ -1401,7 +1316,6 @@ cases:
   #
 
   - name: "Nameref -v with nameref chain"
-    known_failure: true
     stdin: |
       val="exists"
       declare -n mid=val
@@ -1420,7 +1334,6 @@ cases:
       [[ -R nonexistent ]] && echo "is nameref" || echo "not nameref"
 
   - name: "Nameref in test -z / -n"
-    known_failure: true
     stdin: |
       target=""
       declare -n ref=target
@@ -1435,14 +1348,12 @@ cases:
   #
 
   - name: "Nameref compound array assignment to nonexistent"
-    known_failure: true
     stdin: |
       declare -n ref=newarray
       ref=(alpha beta gamma)
       declare -p newarray
 
   - name: "Nameref compound assignment replaces"
-    known_failure: true
     stdin: |
       target=(old1 old2 old3)
       declare -n ref=target
@@ -1450,7 +1361,6 @@ cases:
       declare -p target
 
   - name: "Nameref += integer append on integer var"
-    known_failure: true
     stdin: |
       declare -i target=10
       declare -n ref=target
@@ -1464,7 +1374,6 @@ cases:
   #
 
   - name: "Nameref to array - copy array"
-    known_failure: true
     stdin: |
       src=(1 2 3)
       declare -n ref=src
@@ -1486,7 +1395,6 @@ cases:
       declare -p map
 
   - name: "Nameref to array - string operations on element 0"
-    known_failure: true
     stdin: |
       arr=("hello world" "foo")
       declare -n ref=arr
@@ -1495,7 +1403,6 @@ cases:
       echo "sub: ${ref:0:5}"
 
   - name: "Nameref to array - append to specific index"
-    known_failure: true
     stdin: |
       arr=(a b c)
       declare -n ref=arr
@@ -1503,7 +1410,6 @@ cases:
       declare -p arr
 
   - name: "Nameref to associative array - delete key"
-    known_failure: true
     stdin: |
       declare -A map=([x]=1 [y]=2 [z]=3)
       declare -n ref=map
@@ -1511,7 +1417,6 @@ cases:
       for k in "${!ref[@]}"; do echo "$k=${ref[$k]}"; done | sort
 
   - name: "Nameref to associative array - key existence"
-    known_failure: true
     stdin: |
       declare -A map=([x]=1 [y]="")
       declare -n ref=map
@@ -1601,7 +1506,6 @@ cases:
   #
 
   - name: "Typeset -n creates nameref"
-    known_failure: true
     stdin: |
       target="typeset_val"
       typeset -n ref=target
@@ -1609,7 +1513,6 @@ cases:
       declare -p ref
 
   - name: "Typeset +n removes nameref attribute"
-    known_failure: true
     stdin: |
       target="value"
       typeset -n ref=target
@@ -1623,7 +1526,6 @@ cases:
   #
 
   - name: "For loop nameref - modify each target"
-    known_failure: true
     stdin: |
       a=1
       b=2
@@ -1639,7 +1541,6 @@ cases:
   #
 
   - name: "Nameref to variable with empty string value"
-    known_failure: true
     stdin: |
       target=""
       declare -n ref=target
@@ -1649,7 +1550,6 @@ cases:
       echo "nocolon default: ${ref-NOCOLON}"
 
   - name: "Nameref to variable with newline value"
-    known_failure: true
     stdin: |
       target=$'line1\nline2'
       declare -n ref=target
@@ -1662,7 +1562,6 @@ cases:
   #
 
   - name: "Nameref to set empty var with set -u"
-    known_failure: true
     stdin: |
       set -u
       target=""
@@ -1671,7 +1570,6 @@ cases:
       echo "survived"
 
   - name: "Nameref with set -u and default expansion"
-    known_failure: true
     stdin: |
       set -u
       declare -n ref=missing
@@ -1679,7 +1577,6 @@ cases:
       echo "survived"
 
   - name: "Nameref with set -u - ${ref+x} does not error"
-    known_failure: true
     stdin: |
       set -u
       declare -n ref=missing
@@ -1691,7 +1588,6 @@ cases:
   #
 
   - name: "Nameref multiple declare -n retargets"
-    known_failure: true
     stdin: |
       a="A"
       b="B"
@@ -1708,7 +1604,6 @@ cases:
       echo "arr[ref]: ${arr[$ref]}"
 
   - name: "Two namerefs to same target - unset via one access via other"
-    known_failure: true
     stdin: |
       target="value"
       declare -n ref1=target
@@ -1718,7 +1613,6 @@ cases:
       echo "target: '${target}'"
 
   - name: "Nameref with word splitting"
-    known_failure: true
     stdin: |
       target="one two three"
       declare -n ref=target
@@ -1727,14 +1621,12 @@ cases:
       for word in "$ref"; do echo "word: $word"; done
 
   - name: "Nameref to _ (underscore variable)"
-    known_failure: true
     stdin: |
       _="test_value"
       declare -n ref=_
       echo "ref: $ref"
 
   - name: "Nameref preserves target type across reassignment"
-    known_failure: true
     stdin: |
       declare -a arr=(x y)
       declare -n ref=arr
@@ -1742,14 +1634,12 @@ cases:
       declare -p arr
 
   - name: "Nameref with command in value is literal"
-    known_failure: true
     stdin: |
       target='$(echo injected)'
       declare -n ref=target
       echo "ref: $ref"
 
   - name: "Nameref target created by assignment"
-    known_failure: true
     stdin: |
       declare -n ref=brand_new_var
       ref="created"
@@ -1757,7 +1647,6 @@ cases:
       declare -p brand_new_var
 
   - name: "Nameref array index assignment"
-    known_failure: true
     stdin: |
       declare -a arr=(a b c)
       declare -n ref=arr
@@ -1766,7 +1655,6 @@ cases:
       declare -p arr
 
   - name: "Nameref assoc array assignment"
-    known_failure: true
     stdin: |
       declare -A map
       declare -n ref=map
@@ -1775,7 +1663,6 @@ cases:
       for k in "${!map[@]}"; do echo "$k=${map[$k]}"; done | sort
 
   - name: "Nameref in source command"
-    known_failure: true
     stdin: |
       tmp=$(mktemp)
       echo 'declare -n ref=target; ref="from_source"' > "$tmp"
@@ -1804,14 +1691,12 @@ cases:
       declare -p ref
 
   - name: "Read -r into nameref"
-    known_failure: true
     stdin: |
       declare -n ref=result
       read -r ref <<< 'hello\tworld'
       echo "result: $result"
 
   - name: "Nameref in process substitution"
-    known_failure: true
     stdin: |
       target="proc_sub"
       declare -n ref=target
@@ -1826,7 +1711,6 @@ cases:
       echo "target after: $target"
 
   - name: "Local non-nameref shadows outer nameref"
-    known_failure: true
     stdin: |
       f() {
           local -n ref=target
@@ -1842,7 +1726,6 @@ cases:
       echo "target: $target"
 
   - name: "Local -n referencing same-scope local"
-    known_failure: true
     stdin: |
       f() {
           local target="local_val"
@@ -1854,7 +1737,6 @@ cases:
       f
 
   - name: "Nameref with array slice reassignment"
-    known_failure: true
     stdin: |
       arr=(1 2 3)
       declare -n ref=arr
@@ -2010,13 +1892,11 @@ cases:
       }
 
   - name: "Nameref to LINENO"
-    known_failure: true
     stdin: |
       declare -n ref=LINENO
       echo "ref: $ref"
 
   - name: "Nameref to BASH_SOURCE"
-    known_failure: true
     stdin: |
       declare -n ref=BASH_SOURCE
       echo "ref0: '${ref[0]}'"
@@ -2049,7 +1929,6 @@ cases:
       echo "target: $target"
 
   - name: "Export -n (remove export) through nameref"
-    known_failure: true
     stdin: |
       target="exported_value"
       export target
@@ -2136,7 +2015,6 @@ cases:
       echo "len: ${#ref}"
 
   - name: "Long nameref chain (8 levels - at bash max)"
-    known_failure: true
     stdin: |
       final_target="deep_value"
       declare -n c8=final_target
@@ -2205,7 +2083,6 @@ cases:
       echo "should not print"
 
   - name: "Nameref with := default creates target through nameref"
-    known_failure: true
     stdin: |
       declare -n ref=new_var
       echo "before: '${new_var:-}'"
@@ -2214,7 +2091,6 @@ cases:
       echo "new_var: $new_var"
 
   - name: "Nameref with := default when target exists but is empty"
-    known_failure: true
     stdin: |
       target=""
       declare -n ref=target
@@ -2245,7 +2121,6 @@ cases:
       echo "script continues"
 
   - name: "Nameref to unset variable with set -eu errors and exits"
-    known_failure: true
     ignore_stderr: true
     stdin: |
       set -eu

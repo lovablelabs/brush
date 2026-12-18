@@ -55,14 +55,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
             return Ok(ExecutionResult::general_error());
         }
 
-        //
-        // TODO(nameref): implement nameref
-        //
-        if self.name_interpretation.name_references {
-            return brush_core::error::unimp("unset: name references are not yet implemented");
-        }
-
-        let unspecified = self.name_interpretation.unspecified();
+        // With -n a name is the nameref itself; without it, the variable the nameref refers to.
+        let unset_namerefs = self.name_interpretation.name_references;
+        let unspecified = self.name_interpretation.unspecified() || unset_namerefs;
         let mut failure = None;
 
         #[expect(clippy::needless_continue)]
@@ -76,11 +71,18 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UnsetCommand {
                     let result = match parameter {
                         brush_parser::word::Parameter::Positional(_) => continue,
                         brush_parser::word::Parameter::Special(_) => continue,
-                        brush_parser::word::Parameter::Named(name) => context
-                            .shell
-                            .env_mut()
-                            .unset(name.as_str())
-                            .map(|v| v.is_some()),
+                        brush_parser::word::Parameter::Named(name) => {
+                            let target = if unset_namerefs {
+                                None
+                            } else {
+                                context.shell.env().resolve_nameref(name.as_str())
+                            };
+                            context
+                                .shell
+                                .env_mut()
+                                .unset(target.as_deref().unwrap_or(name.as_str()))
+                                .map(|v| v.is_some())
+                        }
                         brush_parser::word::Parameter::NamedWithIndex { name, index } => {
                             unset_array_index(context.shell, name.as_str(), index.as_str())
                         }

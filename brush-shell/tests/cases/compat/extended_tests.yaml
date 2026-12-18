@@ -465,7 +465,6 @@ cases:
       [[ -R ref ]] && echo "still nameref" || echo "no longer a nameref"
 
   - name: "Nameref -v follows nameref"
-    known_failure: true
     stdin: |
       target="value"
       declare -n ref=target
