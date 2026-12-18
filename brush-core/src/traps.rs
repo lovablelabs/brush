@@ -178,6 +178,10 @@ pub struct TrapHandler {
 pub struct TrapHandlerConfig {
     /// Registered handlers for traps; maps signal type to command.
     handlers: HashMap<TrapSignal, TrapHandler>,
+    /// Set in a subshell while its `EXIT` handler is the one of the shell it came from:
+    /// `trap` lists that handler, but the subshell does not run it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    exit_handler_is_inherited: bool,
 }
 
 impl TrapHandlerConfig {
@@ -202,6 +206,20 @@ impl TrapHandlerConfig {
         self.handlers.contains_key(&signal_type)
     }
 
+    /// Returns whether this shell runs an `EXIT` handler when it ends: one that it set
+    /// itself.
+    pub fn runs_exit_handler(&self) -> bool {
+        self.handles(TrapSignal::Exit) && !self.exit_handler_is_inherited
+    }
+
+    /// Returns the handlers of a subshell of the shell that has these.
+    pub(crate) fn for_subshell(&self) -> Self {
+        Self {
+            handlers: self.handlers.clone(),
+            exit_handler_is_inherited: self.handles(TrapSignal::Exit),
+        }
+    }
+
     /// Registers a handler for a trap signal.
     ///
     /// # Arguments
@@ -215,6 +233,9 @@ impl TrapHandlerConfig {
         command: String,
         source_info: crate::SourceInfo,
     ) {
+        if signal_type == TrapSignal::Exit {
+            self.exit_handler_is_inherited = false;
+        }
         let _ = self.handlers.insert(
             signal_type,
             TrapHandler {
@@ -230,6 +251,9 @@ impl TrapHandlerConfig {
     ///
     /// * `signal_type` - The type of signal to remove handlers for.
     pub fn remove_handlers(&mut self, signal_type: TrapSignal) {
+        if signal_type == TrapSignal::Exit {
+            self.exit_handler_is_inherited = false;
+        }
         self.handlers.remove(&signal_type);
     }
 }

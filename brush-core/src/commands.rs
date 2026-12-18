@@ -1006,7 +1006,32 @@ pub(crate) async fn invoke_shell_function(
     // so the parameters are passed through by shared reference rather than cloned. This prevents
     // direct mutation of the caller's `ExecutionParameters` open-file table, though the function
     // may still change the shell's persistent open files via builtins (e.g. `exec`).
+    // A function does not inherit the `RETURN` trap unless `functrace` is on. A trap that the
+    // function sets itself runs when the function returns, and stays set after it.
+    let return_trap = crate::traps::TrapSignal::Return;
+    let outer_return_trap = if shell
+        .options()
+        .shell_functions_inherit_debug_and_return_traps
+    {
+        None
+    } else {
+        shell.traps().get_handler(return_trap).cloned()
+    };
+    if outer_return_trap.is_some() {
+        shell.traps_mut().remove_handlers(return_trap);
+    }
+
     let result = body.execute(&mut shell, &context.params).await;
+
+    if shell.traps().handles(return_trap) {
+        if result.as_ref().is_ok_and(|r| !r.is_exit()) {
+            shell.run_return_trap(&context.params).await;
+        }
+    } else if let Some(handler) = outer_return_trap {
+        shell
+            .traps_mut()
+            .register_handler(return_trap, handler.command, handler.source_info);
+    }
 
     // Leave the function: pop its frame and its local variables.
     drop(shell);
@@ -1016,9 +1041,6 @@ pub(crate) async fn invoke_shell_function(
 
     // Handle control-flow.
     match result.next_control_flow {
-        ExecutionControlFlow::BreakLoop { .. } | ExecutionControlFlow::ContinueLoop { .. } => {
-            return error::unimp("break or continue returned from function invocation");
-        }
         ExecutionControlFlow::ReturnFromFunctionOrScript => {
             // It's now been handled.
             result.next_control_flow = ExecutionControlFlow::Normal;
@@ -1100,9 +1122,10 @@ async fn run_substitution_command(
     let source_info = crate::SourceInfo::from("main");
 
     // Handle the parse result using default shell behavior.
-    shell
+    let result = shell
         .run_parsed_result(parse_result, &source_info, &params)
-        .await
+        .await;
+    shell.run_subshell_exit_trap(&params, result).await
 }
 
 // Detects a subshell command that consists solely of a single input redirection

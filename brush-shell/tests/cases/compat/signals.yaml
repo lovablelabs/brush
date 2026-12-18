@@ -15,7 +15,6 @@ cases:
       echo done
 
   - name: "trap runs for each signal that arrives between commands"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     stdin: |
       trap 'echo got' USR1
       kill -USR1 $$
@@ -151,7 +150,6 @@ cases:
       cat log; rm log
 
   - name: "trap '' ignores SIGTERM"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     stdin: |
       trap '' TERM
       kill -TERM $$
@@ -525,7 +523,6 @@ cases:
       #send:Ctrl+D
 
   - name: "INT trap runs and the loop goes on"
-    known_failure: true # TODO(signals): signals aren't delivered to the shell
     pty: true
     ignore_stdout: true
     ignore_whitespace: true

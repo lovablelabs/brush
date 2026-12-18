@@ -194,7 +194,9 @@ pub(crate) fn apply_unary_predicate_to_str(
                 Ok(false)
             }
         }
-        ast::UnaryPredicate::ShellVariableIsSetAndAssigned => Ok(shell.env().is_set(operand)),
+        ast::UnaryPredicate::ShellVariableIsSetAndAssigned => {
+            Ok(variable_or_element_is_set(shell, operand))
+        }
         ast::UnaryPredicate::ShellVariableIsSetAndNameRef => {
             match shell.env().get_unresolved(operand) {
                 Some((_, reffed)) => Ok(reffed.value().is_set() && reffed.is_treated_as_nameref()),
@@ -202,6 +204,50 @@ pub(crate) fn apply_unary_predicate_to_str(
             }
         }
     }
+}
+
+/// Returns whether `operand` names a set variable or a set array element (`name[index]`).
+/// An array without an index is set when its element 0 is.
+fn variable_or_element_is_set(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    operand: &str,
+) -> bool {
+    use crate::variables::ShellValue;
+
+    let Some((name, index)) = operand
+        .strip_suffix(']')
+        .and_then(|rest| rest.split_once('['))
+    else {
+        return shell
+            .env()
+            .get(operand)
+            .is_some_and(|(_, var)| match var.value() {
+                ShellValue::Unset(_) => false,
+                ShellValue::IndexedArray(values) => values.contains_key(&0),
+                ShellValue::AssociativeArray(values) => values.contains_key("0"),
+                _ => true,
+            });
+    };
+
+    let Some((_, var)) = shell.env().get(name) else {
+        return false;
+    };
+    let value = var.value();
+    if matches!(index, "@" | "*") {
+        return !value.element_keys(shell).is_empty();
+    }
+
+    // An index into an indexed array may name a variable that holds the number.
+    let index = if matches!(value, ShellValue::AssociativeArray(_)) || index.parse::<i64>().is_ok()
+    {
+        index.to_owned()
+    } else {
+        shell
+            .env_str(index)
+            .map(|v| v.into_owned())
+            .unwrap_or_default()
+    };
+    value.get_at(&index, shell).ok().flatten().is_some()
 }
 
 #[expect(clippy::too_many_lines)]

@@ -47,7 +47,9 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
 
         // Try parsing the signal name (if specified).
         if let Some(signal_name) = &self.signal_name {
-            if let Ok(parsed_trap_signal) = TrapSignal::try_from(signal_name.as_str()) {
+            if signal_name == "0" {
+                signal_zero = true;
+            } else if let Ok(parsed_trap_signal) = TrapSignal::try_from(signal_name.as_str()) {
                 trap_signal = parsed_trap_signal;
             } else {
                 writeln!(
@@ -156,6 +158,17 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
                 };
                 if signal_zero {
                     sys::signal::check_signalable(pid)
+                } else if is_own_process(pid) && !context.shell.is_subshell() {
+                    // The shell runs in this process, which must not take the signal itself.
+                    match context
+                        .shell
+                        .deliver_own_signal(trap_signal, &context.params)
+                        .await?
+                    {
+                        Some(result) if result.is_exit() => return Ok(result),
+                        Some(_) => Ok(()),
+                        None => sys::signal::kill_process(pid, trap_signal),
+                    }
                 } else {
                     sys::signal::kill_process(pid, trap_signal)
                 }
@@ -242,4 +255,8 @@ fn print_signals(
     }
 
     Ok(exit_code)
+}
+
+fn is_own_process(pid: i32) -> bool {
+    u32::try_from(pid).is_ok_and(|pid| pid == std::process::id())
 }

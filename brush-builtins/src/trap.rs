@@ -77,7 +77,20 @@ impl TrapCommand {
     fn display_all_handlers(
         context: &brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
     ) -> Result<(), brush_core::Error> {
-        for (signal, _) in context.shell.traps().iter_handlers() {
+        // As in bash: `EXIT` and the signals by number, and then the other traps.
+        let mut signals: Vec<TrapSignal> = context
+            .shell
+            .traps()
+            .iter_handlers()
+            .map(|(signal, _)| signal)
+            .collect();
+        signals.sort_by_key(|signal| match signal {
+            TrapSignal::Debug => i32::MAX - 2,
+            TrapSignal::Err => i32::MAX - 1,
+            TrapSignal::Return => i32::MAX,
+            other => i32::try_from(*other).unwrap_or(i32::MAX - 3),
+        });
+        for signal in signals {
             Self::display_handlers_for(context, signal)?;
         }
         Ok(())

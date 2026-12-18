@@ -344,6 +344,9 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
         let result = cloned_ao_list
             .execute(&mut cloned_shell, &cloned_params)
             .await;
+        let result = cloned_shell
+            .run_subshell_exit_trap(&cloned_params, result)
+            .await;
         task_background_pid.end();
         Ok(cloned_shell.end_subshell(result, || cloned_params.try_stderr(&cloned_shell)))
     });
@@ -834,6 +837,7 @@ impl Execute for ast::CompoundCommand {
                 // from propagating to the parent shell — EXCEPT PolicyAborted, which
                 // must terminate the entire shell invocation immediately (PR-04).
                 let result = list.execute(&mut subshell, params).await;
+                let result = subshell.run_subshell_exit_trap(params, result).await;
                 if shell.is_policy_aborted()
                     || matches!(
                         &result,
@@ -848,13 +852,33 @@ impl Execute for ast::CompoundCommand {
                 }
                 Ok(shell.end_subshell(result, || Some(params.stderr(shell))))
             }
-            Self::ForClause(f) => f.execute(shell, params).await,
+            Self::ForClause(f) => {
+                shell.enter_loop();
+                let result = f.execute(shell, params).await;
+                shell.leave_loop();
+                result
+            }
+            Self::WhileClause(w) => {
+                shell.enter_loop();
+                let result = (WhileOrUntil::While, w).execute(shell, params).await;
+                shell.leave_loop();
+                result
+            }
+            Self::UntilClause(u) => {
+                shell.enter_loop();
+                let result = (WhileOrUntil::Until, u).execute(shell, params).await;
+                shell.leave_loop();
+                result
+            }
+            Self::ArithmeticForClause(a) => {
+                shell.enter_loop();
+                let result = a.execute(shell, params).await;
+                shell.leave_loop();
+                result
+            }
             Self::CaseClause(c) => c.execute(shell, params).await,
             Self::IfClause(i) => i.execute(shell, params).await,
-            Self::WhileClause(w) => (WhileOrUntil::While, w).execute(shell, params).await,
-            Self::UntilClause(u) => (WhileOrUntil::Until, u).execute(shell, params).await,
             Self::Arithmetic(a) => a.execute(shell, params).await,
-            Self::ArithmeticForClause(a) => a.execute(shell, params).await,
             Self::Coprocess(c) => c.execute(shell, params).await,
             Self::ExtendedTest(e) => {
                 let result =
@@ -1554,6 +1578,16 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 Err(err) if in_owned_shell => {
                     Ok(parent_shell.end_subshell(Err(err), || Some(stderr)).into())
                 }
+                // As in bash, these errors in a function end the whole command line.
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        error::ErrorKind::ReadonlyVariableNamed(_)
+                            | error::ErrorKind::BadSubstitution(_)
+                    ) =>
+                {
+                    Err(err)
+                }
                 Err(err) => {
                     let _ = parent_shell.display_error(&mut stderr, &err);
 
@@ -1894,6 +1928,19 @@ async fn apply_assignment_unnamed(
                     .to_string(),
             );
         }
+    }
+
+    // The value given to an integer variable is an arithmetic expression.
+    let mut new_value = new_value;
+    if let ShellValueLiteral::Scalar(expr) = &new_value
+        && expr.parse::<i64>().is_err()
+        && shell
+            .env()
+            .get(variable_name.as_str())
+            .is_some_and(|(_, var)| var.is_treated_as_integer())
+    {
+        let number = arithmetic::expand_and_eval(shell, params, expr.as_str(), false).await?;
+        new_value = ShellValueLiteral::Scalar(number.to_string());
     }
 
     // Read option before taking mutable borrow on env.
@@ -2438,6 +2485,10 @@ fn setup_process_substitution(
         }
     };
 
+    let running = matches!(kind, ast::ProcessSubstitutionKind::Write)
+        .then(|| shell.track_output_substitution())
+        .flatten();
+
     // Asynchronously spawn off the subshell; we intentionally don't block on its
     // completion.
     let subshell_cmd = subshell_cmd.to_owned();
@@ -2447,6 +2498,9 @@ fn setup_process_substitution(
             .list
             .execute(&mut subshell, &child_params)
             .await;
+        // The command holds its output open until here.
+        drop((subshell, child_params));
+        drop(running);
     });
 
     // Starting at 63 (a.k.a. 64-1)--and decrementing--look for an

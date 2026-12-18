@@ -275,6 +275,37 @@ impl DeclareCommand {
         let (name, assigned_index, initial_value, name_is_array, append) =
             Self::declaration_to_name_and_value(declaration)?;
 
+        // As in bash, a word made by expansion cannot give a list to an array that loses
+        // its array attribute.
+        if matches!(declaration, brush_core::CommandArg::String(_))
+            && change(&self.make_indexed_array) == Some(false)
+            && matches!(&initial_value, Some(ShellValueLiteral::Scalar(value))
+                if value.starts_with('(') && value.ends_with(')'))
+        {
+            writeln!(
+                context.stderr(),
+                "{}: {name}: cannot destroy array variables in this way",
+                context.command_name
+            )?;
+            return Ok(false);
+        }
+
+        // The value given to an integer variable is an arithmetic expression. A readonly
+        // variable takes no value, so its expression is not evaluated.
+        let existing = context.shell.env().get(name.as_str()).map(|(_, var)| var);
+        let is_readonly = existing.is_some_and(|var| var.is_readonly());
+        let is_integer = existing.is_some_and(|var| var.is_treated_as_integer());
+        let mut initial_value = initial_value;
+        if let Some(ShellValueLiteral::Scalar(expr)) = &initial_value
+            && expr.parse::<i64>().is_err()
+            && !is_readonly
+            && change(&self.make_integer).unwrap_or(is_integer)
+        {
+            let parsed = brush_parser::arithmetic::parse(expr.as_str())?;
+            let number = context.shell.eval_arithmetic(&parsed)?;
+            initial_value = Some(ShellValueLiteral::Scalar(number.to_string()));
+        }
+
         // Special-case: `local -`
         if name == "-" && matches!(verb, DeclareVerb::Local) {
             // TODO(local): `local -` allows shadowing the current `set` options (i.e., $-), with
@@ -440,13 +471,24 @@ impl DeclareCommand {
 
                     assigned_index = captures.get(2).map(|m| m.as_str().to_owned());
                     name_is_array = true;
+                    initial_value = None;
+                    append = false;
+                } else if let Some((target, value)) = s.split_once('=')
+                    && env::valid_variable_name(target.strip_suffix('+').unwrap_or(target))
+                {
+                    // A word that an expansion made, such as `declare "$name=$value"`.
+                    name = target.strip_suffix('+').unwrap_or(target).to_owned();
+                    assigned_index = None;
+                    name_is_array = false;
+                    initial_value = Some(ShellValueLiteral::Scalar(value.to_owned()));
+                    append = target.ends_with('+');
                 } else {
                     name = s.clone();
                     assigned_index = None;
                     name_is_array = false;
+                    initial_value = None;
+                    append = false;
                 }
-                initial_value = None;
-                append = false;
             }
             brush_core::CommandArg::Assignment(assignment) => {
                 match &assignment.name {

@@ -46,8 +46,10 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
             // Format to a u8 vector. As in bash, what was formatted before an error is
             // still assigned.
             let mut result: Vec<u8> = vec![];
+            let (format_and_args, invalid_numbers) =
+                check_number_arguments(self.format_and_args.as_slice());
             let formatted = format(
-                self.format_and_args.as_slice(),
+                format_and_args.as_slice(),
                 time_zone.as_deref(),
                 &mut result,
             );
@@ -66,17 +68,147 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PrintfCommand {
             )
             .await?;
             formatted?;
+            report_invalid_numbers(&context, &invalid_numbers)
         } else {
+            let (format_and_args, invalid_numbers) =
+                check_number_arguments(self.format_and_args.as_slice());
             format(
-                self.format_and_args.as_slice(),
+                format_and_args.as_slice(),
                 time_zone.as_deref(),
                 context.stdout(),
             )?;
             context.stdout().flush()?;
+            report_invalid_numbers(&context, &invalid_numbers)
+        }
+    }
+}
+
+/// Reports each argument that is not the number its conversion needs, as bash does. The
+/// command fails if there is one.
+fn report_invalid_numbers(
+    context: &brush_core::ExecutionContext<'_, impl brush_core::ShellExtensions>,
+    invalid_numbers: &[String],
+) -> Result<ExecutionResult, brush_core::Error> {
+    for number in invalid_numbers {
+        writeln!(
+            context.stderr(),
+            "{}: {number}: invalid number",
+            context.command_name
+        )?;
+    }
+    Ok(if invalid_numbers.is_empty() {
+        ExecutionResult::success()
+    } else {
+        ExecutionResult::general_error()
+    })
+}
+
+/// The kind of argument that a conversion, or a `*` width or precision, takes.
+enum ArgumentKind {
+    Integer,
+    Float,
+    Text,
+}
+
+/// Returns the kinds of the arguments that one use of `format` takes, in order.
+fn argument_kinds(format: &str) -> Vec<ArgumentKind> {
+    let mut kinds = Vec::new();
+    let mut rest = format;
+    while let Some(percent) = rest.find('%') {
+        rest = &rest[percent + 1..];
+        if let Some(after) = rest.strip_prefix('%') {
+            rest = after;
+            continue;
         }
 
-        Ok(ExecutionResult::success())
+        let modifiers_len = rest
+            .find(|c: char| !matches!(c, '-' | '+' | ' ' | '#' | '0'..='9' | '.' | '\'' | '*'))
+            .unwrap_or(rest.len());
+        let (modifiers, after) = rest.split_at(modifiers_len);
+        for _ in modifiers.matches('*') {
+            kinds.push(ArgumentKind::Integer);
+        }
+        let length_len = after
+            .find(|c: char| !matches!(c, 'h' | 'l' | 'L' | 'q' | 'j' | 'z' | 't'))
+            .unwrap_or(after.len());
+        kinds.push(match after[length_len..].chars().next() {
+            Some('d' | 'i' | 'o' | 'u' | 'x' | 'X') => ArgumentKind::Integer,
+            Some('e' | 'E' | 'f' | 'F' | 'g' | 'G' | 'a' | 'A') => ArgumentKind::Float,
+            _ => ArgumentKind::Text,
+        });
+        rest = after;
     }
+    kinds
+}
+
+/// Returns the format and its arguments with each argument that is not the number its
+/// conversion needs replaced by the number at its start, or by 0. Also returns those
+/// arguments as they were.
+///
+/// The formatter writes its own message for such an argument to the standard error of the
+/// process, which is not that of the command.
+fn check_number_arguments(format_and_args: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut invalid = Vec::new();
+    let Some((format, args)) = format_and_args.split_first() else {
+        return (Vec::new(), invalid);
+    };
+    let kinds = argument_kinds(format);
+    let mut checked = vec![format.clone()];
+    checked.extend(args.iter().enumerate().map(|(index, arg)| {
+        let number_len = match kinds.get(index % kinds.len().max(1)) {
+            Some(ArgumentKind::Integer) => integer_prefix_len(arg),
+            Some(ArgumentKind::Float) => float_prefix_len(arg),
+            Some(ArgumentKind::Text) | None => return arg.clone(),
+        };
+        if number_len == arg.len() && !arg.trim().is_empty() {
+            return arg.clone();
+        }
+        invalid.push(arg.clone());
+        let number = arg[..number_len].trim();
+        if number.is_empty() || matches!(number, "+" | "-") {
+            "0".to_owned()
+        } else {
+            number.to_owned()
+        }
+    }));
+    (checked, invalid)
+}
+
+/// Returns the length of the integer at the start of `arg`, as C reads one in any base. An
+/// argument that starts with a quote stands for the code of the character after it.
+fn integer_prefix_len(arg: &str) -> usize {
+    if arg.starts_with(['\'', '"']) {
+        return arg.len();
+    }
+    let unsigned = arg.trim_start().trim_start_matches(['+', '-']);
+    let start = arg.len() - unsigned.len();
+    let (digits, radix, prefix_len) = match unsigned.get(..2) {
+        Some("0x" | "0X") => (&unsigned[2..], 16, 2),
+        _ if unsigned.starts_with('0') => (unsigned, 8, 0),
+        _ => (unsigned, 10, 0),
+    };
+    let digits_len = digits
+        .find(|c: char| !c.is_digit(radix))
+        .unwrap_or(digits.len());
+    if digits_len == 0 {
+        // `0x` alone is the number 0 and then an `x`.
+        return if prefix_len == 2 { start + 1 } else { 0 };
+    }
+    start + prefix_len + digits_len
+}
+
+/// Returns the length of the floating-point number at the start of `arg`.
+fn float_prefix_len(arg: &str) -> usize {
+    let integer_len = integer_prefix_len(arg);
+    if integer_len == arg.len() {
+        return integer_len;
+    }
+    let start = arg.len() - arg.trim_start().len();
+    (start + 1..=arg.len())
+        .rev()
+        .filter(|end| arg.is_char_boundary(*end))
+        .find(|end| arg[start..*end].parse::<f64>().is_ok())
+        .unwrap_or(integer_len)
 }
 
 /// Whether `name` is a variable name, or one followed by a non-empty `[subscript]`,

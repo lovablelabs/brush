@@ -57,6 +57,18 @@ pub trait ExecutionGuard: Send + Sync {
     /// Returns true once a `DenyAbort` has latched this shell invocation.
     fn is_aborted(&self) -> bool;
 
+    /// Returns true if the host latched the abort, for example on a signal or a timeout,
+    /// and no policy decision did.
+    fn is_aborted_by_host(&self) -> bool {
+        false
+    }
+
+    /// Returns true if the host handles the signals that the process receives, so that a
+    /// signal with no trap does not end the process by itself.
+    fn handles_process_signals(&self) -> bool {
+        false
+    }
+
     /// Returns true if `fd` is a sealed control FD forbidden to script redirections.
     fn is_reserved_fd(&self, fd: i32) -> bool;
 

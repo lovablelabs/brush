@@ -200,7 +200,7 @@ fn deref_lvalue(
     let value_str: Cow<'_, str> = match lvalue {
         ast::ArithmeticTarget::Variable(name) => get_var_value(shell, name.as_str())?,
         ast::ArithmeticTarget::ArrayElement(name, index_expr) => {
-            let index_str = eval_expr_impl(index_expr, shell, depth)?.to_string();
+            let index_str = array_index(shell, name, index_expr, depth)?;
 
             shell
                 .env()
@@ -361,6 +361,28 @@ fn apply_unary_assignment_op(
     }
 }
 
+/// Returns the index of an array element: the value of the expression or, for an
+/// associative array, the text of the subscript, which is its key.
+fn array_index(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    name: &str,
+    index_expr: &ast::ArithmeticExpr,
+    depth: u32,
+) -> Result<String, EvalError> {
+    let is_associative = shell.env().get(name).is_some_and(|(_, var)| {
+        matches!(
+            var.value(),
+            variables::ShellValue::AssociativeArray(_)
+                | variables::ShellValue::Unset(variables::ShellValueUnsetType::AssociativeArray)
+        )
+    });
+    if is_associative {
+        Ok(index_expr.to_string())
+    } else {
+        Ok(eval_expr_impl(index_expr, shell, depth)?.to_string())
+    }
+}
+
 fn assign(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     lvalue: &ast::ArithmeticTarget,
@@ -381,7 +403,7 @@ fn assign(
                 .map_err(|_err| EvalError::FailedToUpdateEnvironment)?;
         }
         ast::ArithmeticTarget::ArrayElement(name, index_expr) => {
-            let index_str = eval_expr_impl(index_expr, shell, depth)?.to_string();
+            let index_str = array_index(shell, name, index_expr, depth)?;
 
             shell
                 .env_mut()

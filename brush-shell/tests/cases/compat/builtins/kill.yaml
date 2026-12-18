@@ -155,7 +155,6 @@ cases:
       rm pidfile
 
   - name: "kill takes -- before a process group, and -s 0"
-    known_failure: true # TODO(signals): kill's default signal and option parsing
     ignore_stderr: true
     stdin: |
       kill -0 -- $$; echo "a=$?"

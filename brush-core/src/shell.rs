@@ -170,6 +170,10 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     #[cfg_attr(feature = "serde", serde(skip))]
     nested_eval_depth: u32,
 
+    /// How many `for`, `while` and `until` loops this shell is running, one inside the other.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    loop_depth: usize,
+
     /// How many command and process substitutions this shell is nested in; `set -x`
     /// repeats the first character of `PS4` once for each.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -182,6 +186,11 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// The process ID of the last background job this shell started; the value of `$!`.
     #[cfg_attr(feature = "serde", serde(skip))]
     last_background_pid: Option<jobs::BackgroundPid>,
+
+    /// The output process substitutions (`>(...)`) that still run, of this shell and of
+    /// the shells cloned from it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    output_substitutions: jobs::RunningCount,
 }
 
 impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
@@ -191,13 +200,13 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             process_launcher: self.process_launcher.clone(),
             task_spawner: self.task_spawner.clone(),
             builtin_states: self.builtin_states.clone(),
-            traps: self.traps.clone(),
+            traps: self.traps.for_subshell(),
             open_files: self.open_files.clone(),
             working_dir: self.working_dir.clone(),
             env: self.env.clone(),
             funcs: self.funcs.clone(),
             options: self.options.clone(),
-            jobs: jobs::JobManager::new(),
+            jobs: self.jobs.for_subshell(),
             aliases: self.aliases.clone(),
             last_exit_status: self.last_exit_status,
             last_exit_status_change_count: self.last_exit_status_change_count,
@@ -228,9 +237,11 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             history: self.history.clone(),
             execution_guard: self.execution_guard.clone(),
             nested_eval_depth: self.nested_eval_depth,
+            loop_depth: self.loop_depth,
             substitution_depth: self.substitution_depth,
             own_background_pid: self.own_background_pid.clone(),
             last_background_pid: self.last_background_pid.clone(),
+            output_substitutions: self.output_substitutions.clone(),
             depth: self.depth + 1,
             command_number: self.command_number,
         }
@@ -670,6 +681,23 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         self.jobs.wait_for_jobs_to_start().await;
     }
 
+    /// Waits, for at most `limit`, for the output process substitutions (`>(...)`) of the
+    /// script to end.
+    ///
+    /// Call it when the script has ended and its output files are closed: such a command
+    /// often writes its last output only then, and it runs as a task of this process.
+    pub async fn wait_for_output_substitutions(&self, limit: std::time::Duration) {
+        self.output_substitutions.wait_for_none(limit).await;
+    }
+
+    /// Counts a running output process substitution until the returned guard is dropped.
+    /// Returns `None` in a background job, which nothing waits for.
+    pub(crate) fn track_output_substitution(&self) -> Option<jobs::RunningGuard> {
+        self.own_background_pid
+            .is_none()
+            .then(|| self.output_substitutions.track())
+    }
+
     /// Returns how many command and process substitutions this shell is nested in.
     pub(crate) const fn substitution_depth(&self) -> usize {
         self.substitution_depth
@@ -729,6 +757,20 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Returns the current nested evaluation depth (`eval`/`source`/`trap`/`fc`).
     pub fn nested_eval_depth(&self) -> u32 {
         self.nested_eval_depth
+    }
+
+    /// Returns how many loops this shell is running, one inside the other. `break` and
+    /// `continue` do nothing outside a loop.
+    pub const fn loop_depth(&self) -> usize {
+        self.loop_depth
+    }
+
+    pub(crate) const fn enter_loop(&mut self) {
+        self.loop_depth += 1;
+    }
+
+    pub(crate) const fn leave_loop(&mut self) {
+        self.loop_depth = self.loop_depth.saturating_sub(1);
     }
 
     /// Enters a nested evaluation frame (`eval`/`source`/`trap`/`fc`).

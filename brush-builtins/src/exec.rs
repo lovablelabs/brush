@@ -1,7 +1,8 @@
 use std::borrow::Cow;
+use std::io::Write as _;
 
 use brush_core::{
-    ErrorKind, ExecutionExitCode, ExecutionResult, builtins, commands,
+    ErrorKind, ExecutionControlFlow, ExecutionExitCode, ExecutionResult, builtins, commands,
     extensions::ProcessLauncher as _,
 };
 
@@ -60,7 +61,10 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
                 ..Default::default()
             };
 
-            return cmd_cmd.execute(context).await;
+            // The command stands for the subshell from here on, so the subshell ends with it.
+            let mut result = cmd_cmd.execute(context).await?;
+            result.next_control_flow = ExecutionControlFlow::ExitShell;
+            return Ok(result);
         }
 
         let mut argv0 = Cow::Borrowed(self.name_for_argv0.as_ref().unwrap_or(&self.args[0]));
@@ -71,7 +75,18 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
 
         // Resolve the program as running it as a command would.
         let Some(program) = context.shell.resolve_external_command(&self.args[0]) else {
-            return Ok(ExecutionExitCode::NotFound.into());
+            // As in bash, a shell that is not interactive exits when `exec` finds no command.
+            writeln!(
+                context.stderr(),
+                "{}: {}: not found",
+                context.command_name,
+                self.args[0]
+            )?;
+            let mut result = ExecutionResult::from(ExecutionExitCode::NotFound);
+            if !context.shell.options().interactive {
+                result.next_control_flow = ExecutionControlFlow::ExitShell;
+            }
+            return Ok(result);
         };
 
         let mut request = commands::compose_launch_request(

@@ -18,7 +18,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         if self.is_policy_aborted() {
             return Ok(Some(125));
         }
-        if !self.traps.handles(TrapSignal::Exit) {
+        if !self.traps.runs_exit_handler() {
             return Ok(None);
         }
 
@@ -32,6 +32,28 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             Ok(Some(status))
         } else {
             Ok(None)
+        }
+    }
+
+    /// Runs the `EXIT` trap that this subshell set, if any, when the subshell ends with
+    /// `result`. Returns the result of the subshell: the status of an `exit` in the trap,
+    /// or else `result`.
+    pub(crate) async fn run_subshell_exit_trap(
+        &mut self,
+        params: &ExecutionParameters,
+        result: Result<ExecutionResult, error::Error>,
+    ) -> Result<ExecutionResult, error::Error> {
+        if !self.traps.runs_exit_handler() || self.is_policy_aborted() {
+            return result;
+        }
+        if let Ok(result) = &result {
+            self.set_last_exit_status(result.exit_code.into());
+        }
+        match self.invoke_trap_handler(TrapSignal::Exit, params).await {
+            Ok(trap_result) if trap_result.is_exit() => {
+                Ok(ExecutionResult::new(trap_result.exit_code.into()))
+            }
+            _ => result,
         }
     }
 
@@ -85,6 +107,87 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             return Ok(ExecutionResult::success());
         }
 
+        self.run_trap_handler(signal, params).await
+    }
+
+    /// Acts on a signal that the shell sends to itself, as the shell process would on
+    /// receiving it: runs the trap for it, ignores it, or ends the shell.
+    ///
+    /// Returns `None` for a signal that the process must receive for real, such as one
+    /// that stops or kills it. A returned result that exits the shell has the status of a
+    /// process that the signal ended.
+    pub async fn deliver_own_signal(
+        &mut self,
+        signal: TrapSignal,
+        params: &ExecutionParameters,
+    ) -> Result<Option<ExecutionResult>, error::Error> {
+        use crate::sys::signal::Signal;
+
+        let TrapSignal::Signal(real_signal) = signal else {
+            return Ok(None);
+        };
+        if matches!(
+            real_signal,
+            Signal::SIGKILL
+                | Signal::SIGSTOP
+                | Signal::SIGTSTP
+                | Signal::SIGTTIN
+                | Signal::SIGTTOU
+                | Signal::SIGCONT
+        ) {
+            return Ok(None);
+        }
+
+        if let Some(handler) = self.traps.get_handler(signal) {
+            // An empty trap ignores the signal.
+            if handler.command.is_empty() {
+                return Ok(Some(ExecutionResult::success()));
+            }
+            let result = self.invoke_trap_handler(signal, params).await?;
+            return Ok(Some(if result.is_exit() {
+                result
+            } else {
+                ExecutionResult::success()
+            }));
+        }
+
+        if matches!(
+            real_signal,
+            Signal::SIGCHLD | Signal::SIGURG | Signal::SIGWINCH
+        ) {
+            return Ok(Some(ExecutionResult::success()));
+        }
+
+        // A shell whose host does not take the process's signals must receive it for real.
+        if !self
+            .execution_guard()
+            .is_some_and(|guard| guard.handles_process_signals())
+        {
+            return Ok(None);
+        }
+
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let mut ended = ExecutionResult::new(128u8.wrapping_add(real_signal as i32 as u8));
+        ended.next_control_flow = crate::results::ExecutionControlFlow::ExitShell;
+        Ok(Some(ended))
+    }
+
+    /// Runs the `RETURN` trap when a function returns, if the function set one.
+    pub(crate) async fn run_return_trap(&mut self, params: &ExecutionParameters) {
+        if self.is_policy_aborted()
+            || self.call_stack().is_trap_signal_active(TrapSignal::Return)
+            || self.call_stack().is_trap_delivery_suppressed()
+        {
+            return;
+        }
+        let _ = self.run_trap_handler(TrapSignal::Return, params).await;
+    }
+
+    async fn run_trap_handler(
+        &mut self,
+        signal: TrapSignal,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
         let Some(handler) = self.traps.get_handler(signal).cloned() else {
             return Ok(ExecutionResult::success());
         };

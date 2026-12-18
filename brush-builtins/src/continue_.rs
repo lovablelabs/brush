@@ -31,6 +31,16 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ContinueCommand 
             return Ok(ExecutionResult::general_error());
         }
 
+        // As in bash, outside a loop the command does nothing and succeeds.
+        if context.shell.loop_depth() == 0 {
+            writeln!(
+                context.stderr(),
+                "{}: only meaningful in a `for', `while', or `until' loop",
+                context.command_name
+            )?;
+            return Ok(ExecutionResult::success());
+        }
+
         let mut result = ExecutionResult::success();
 
         result.next_control_flow = ExecutionControlFlow::ContinueLoop {

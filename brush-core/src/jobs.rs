@@ -25,6 +25,42 @@ pub(crate) type JobResult = (Job, Result<ExecutionResult, error::Error>);
 const BACKGROUND_PID_WAIT: Duration = Duration::from_millis(200);
 
 /// How long the end of a script waits for a background job to start its first process.
+/// A shared count of running tasks that a shell can wait for.
+#[derive(Clone, Debug)]
+pub(crate) struct RunningCount(std::sync::Arc<tokio::sync::watch::Sender<usize>>);
+
+impl Default for RunningCount {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(tokio::sync::watch::Sender::new(0)))
+    }
+}
+
+impl RunningCount {
+    /// Counts one more running task until the returned guard is dropped.
+    pub(crate) fn track(&self) -> RunningGuard {
+        self.0.send_modify(|count| *count += 1);
+        RunningGuard(self.clone())
+    }
+
+    /// Waits until no task runs, for at most `limit`.
+    pub(crate) async fn wait_for_none(&self, limit: Duration) {
+        let mut count = self.0.subscribe();
+        let _ = tokio::time::timeout(limit, count.wait_for(|count| *count == 0)).await;
+    }
+}
+
+/// Counts one running task in a [`RunningCount`] until dropped.
+#[derive(Debug)]
+pub(crate) struct RunningGuard(RunningCount);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.0
+            .0
+            .send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
 const BACKGROUND_START_WAIT: Duration = Duration::from_secs(10);
 
 /// How often `wait -n` looks for a finished job.
@@ -122,6 +158,9 @@ pub struct JobManager {
 
     /// The exit codes of removed jobs, by the process ID that stood for each.
     finished: Vec<(sys::process::ProcessId, ExecutionExitCode)>,
+
+    /// In a subshell: copies of the jobs of the shell it came from, for `jobs` to list.
+    inherited: Vec<Job>,
 }
 
 /// Represents a task that is part of a job.
@@ -183,6 +222,25 @@ impl JobManager {
         Self::default()
     }
 
+    /// Returns the job manager of a subshell of the shell that owns this one. As in bash,
+    /// the subshell can list the jobs of its parent, but they are not its own.
+    pub(crate) fn for_subshell(&self) -> Self {
+        Self {
+            inherited: self.listed_jobs().iter().map(Job::listing_copy).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Returns the jobs that `jobs` lists: those of this shell or, in a subshell that has
+    /// started none, those of the shell it came from.
+    pub fn listed_jobs(&self) -> &[Job] {
+        if self.jobs.is_empty() {
+            &self.inherited
+        } else {
+            &self.jobs
+        }
+    }
+
     /// Adds a job to the job manager and marks it as the current job;
     /// returns an immutable reference to the job.
     ///
@@ -194,6 +252,10 @@ impl JobManager {
         reason = "push() guarantees the vector length is >= 1"
     )]
     pub fn add_as_current(&mut self, mut job: Job) -> &Job {
+        // As in bash, a job that a `wait` has collected leaves the table, and the new job
+        // takes the number after the highest one in use.
+        self.sweep_completed_jobs();
+
         for j in &mut self.jobs {
             if matches!(j.annotation, JobAnnotation::Current) {
                 j.annotation = JobAnnotation::Previous;
@@ -201,7 +263,7 @@ impl JobManager {
             }
         }
 
-        let id = self.jobs.len() + 1;
+        let id = self.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
         job.id = id;
         job.annotation = JobAnnotation::Current;
         self.jobs.push(job);
@@ -440,8 +502,10 @@ impl Display for Job {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "[{}]{:3}{}\t{}",
-            self.id, self.annotation, self.state, self.command_line
+            "[{}]{}  {}",
+            self.id,
+            self.annotation_char(),
+            self.status_and_command()
         )
     }
 }
@@ -483,6 +547,59 @@ impl Job {
                 Cow::Owned(pid.to_string())
             });
         std::format!("[{}]{}\t{}", self.id, self.annotation, display_pid)
+    }
+
+    /// Returns the job as `jobs -l` lists it, with its process ID.
+    pub fn to_long_string(&self) -> String {
+        let pid = self
+            .representative_pid()
+            .map_or_else(String::new, |pid| pid.to_string());
+        std::format!(
+            "[{}]{} {pid:>5} {}",
+            self.id,
+            self.annotation_char(),
+            self.status_and_command()
+        )
+    }
+
+    fn annotation_char(&self) -> char {
+        match self.annotation {
+            JobAnnotation::None => ' ',
+            JobAnnotation::Current => '+',
+            JobAnnotation::Previous => '-',
+        }
+    }
+
+    /// Returns the state and the command of the job in the columns that bash uses.
+    fn status_and_command(&self) -> String {
+        let background = if matches!(self.state, JobState::Running) {
+            " &"
+        } else {
+            ""
+        };
+        std::format!(
+            "{:<24}   {}{background}",
+            self.state.to_string(),
+            self.command_line
+        )
+    }
+
+    /// Returns a copy of the job for a subshell to list. The copy has no tasks.
+    fn listing_copy(&self) -> Self {
+        let background_pid = self.representative_pid().map(|pid| {
+            let record = BackgroundPid::default();
+            record.record(pid);
+            record
+        });
+        Self {
+            tasks: VecDeque::new(),
+            annotation: self.annotation.clone(),
+            id: self.id,
+            command_line: self.command_line.clone(),
+            state: self.state.clone(),
+            background_pid,
+            completed: None,
+        }
     }
 
     /// Returns the annotation of the job.

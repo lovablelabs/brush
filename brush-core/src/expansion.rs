@@ -338,6 +338,15 @@ impl Expansion {
         self.len_in(self.kind.counts_chars())
     }
 
+    /// Returns the length that `${#x}` reports where a character can take several bytes.
+    fn polymorphic_char_len(&self) -> usize {
+        if self.kind.counts_chars() {
+            self.fields.iter().map(WordField::char_count).sum()
+        } else {
+            self.fields.len()
+        }
+    }
+
     /// Returns the length that `${x:offset:length}` addresses.
     fn slice_len(&self) -> usize {
         self.len_in(self.kind.slices_chars())
@@ -454,6 +463,13 @@ impl WordField {
 
     pub fn len(&self) -> usize {
         self.0.iter().fold(0, |acc, piece| acc + piece.len())
+    }
+
+    fn char_count(&self) -> usize {
+        self.0
+            .iter()
+            .map(|piece| piece.as_str().chars().count())
+            .sum()
     }
 }
 
@@ -1457,6 +1473,18 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         })
     }
 
+    /// Returns whether the shell's locale encodes characters as UTF-8.
+    fn locale_is_utf8(&self) -> bool {
+        ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .filter_map(|name| self.shell.env_str(name))
+            .find(|value| !value.is_empty())
+            .is_some_and(|value| {
+                let value = value.to_ascii_lowercase();
+                value.contains("utf-8") || value.contains("utf8")
+            })
+    }
+
     #[expect(clippy::too_many_lines)]
     async fn expand_parameter_expr(
         &mut self,
@@ -1608,7 +1636,14 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 } else {
                     self.expand_parameter(&parameter, indirect, context).await?
                 };
-                Ok(Expansion::from(expansion.polymorphic_len().to_string()))
+                // As in bash, the length is in characters in a UTF-8 locale, and in bytes
+                // in any other.
+                let len = if self.locale_is_utf8() {
+                    expansion.polymorphic_char_len()
+                } else {
+                    expansion.polymorphic_len()
+                };
+                Ok(Expansion::from(len.to_string()))
             }
             brush_parser::word::ParameterExpr::RemoveSmallestSuffixPattern {
                 parameter,

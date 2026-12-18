@@ -218,7 +218,6 @@ cases:
       echo "after continue: $?"
 
   - name: "break and continue outside a loop"
-    known_failure: true # TODO(loops): outside a loop, they end the line (or fail in a function), where bash reports it and goes on
     ignore_stderr: true
     stdin: |
       break; echo "after break: $?"

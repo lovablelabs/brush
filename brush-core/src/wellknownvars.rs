@@ -11,7 +11,14 @@ const BASH_MINOR: u32 = 2;
 const BASH_PATCH: u32 = 37;
 const BASH_BUILD: u32 = 1;
 const BASH_RELEASE: &str = "release";
-const BASH_MACHINE: &str = "unknown";
+/// Returns the machine type as bash reports it in `MACHTYPE`.
+fn bash_machine() -> String {
+    if cfg!(target_os = "linux") {
+        std::format!("{}-pc-linux-gnu", std::env::consts::ARCH)
+    } else {
+        "unknown".to_owned()
+    }
+}
 
 const DEFAULT_LINENO: usize = 1;
 
@@ -190,7 +197,7 @@ pub(crate) fn init_well_known_vars(
             BASH_PATCH.to_string().as_str(),
             BASH_BUILD.to_string().as_str(),
             BASH_RELEASE,
-            BASH_MACHINE,
+            bash_machine().as_str(),
         ]
         .as_slice(),
     ));
@@ -362,7 +369,7 @@ pub(crate) fn init_well_known_vars(
     // MACHTYPE
     shell
         .env_mut()
-        .set_global("MACHTYPE", ShellVariable::new(BASH_MACHINE))?;
+        .set_global("MACHTYPE", ShellVariable::new(bash_machine()))?;
 
     // OLDPWD (initialization)
     if !shell.env().is_set("OLDPWD") {
