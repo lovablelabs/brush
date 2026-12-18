@@ -341,8 +341,13 @@ fn spawn_async_ao_list_in_task<SE: extensions::ShellExtensions>(
     // Mark the child shell as not interactive; we don't want it messing with the terminal too much.
     cloned_shell.options_mut().interactive = false;
 
-    // Redirect stdin to null, per spec.
-    if let Ok(null) = openfiles::null() {
+    // Redirect stdin to null, per spec. As in bash, a job keeps the input that a pipe or a
+    // redirection of a command around it gave.
+    if !params
+        .open_files
+        .contains_fd(openfiles::OpenFiles::STDIN_FD)
+        && let Ok(null) = openfiles::null()
+    {
         cloned_params.set_fd(openfiles::OpenFiles::STDIN_FD, null);
     }
 
