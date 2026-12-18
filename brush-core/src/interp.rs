@@ -389,12 +389,14 @@ fn start_pipeline_stage<SE: extensions::ShellExtensions>(
             }
             Err(error) => Err(error),
         };
-        shell.release_started();
 
-        match result {
+        // The stage says why it failed before the next stage says anything.
+        let ended = match result {
             Err(error) if matches!(error.kind(), error::ErrorKind::PolicyAborted(_)) => Err(error),
             result => Ok(shell.end_subshell(result, || stderr)),
-        }
+        };
+        shell.release_started();
+        ended
     });
     (task, next_start)
 }

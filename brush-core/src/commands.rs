@@ -754,6 +754,14 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     }
 }
 
+/// Returns whether the program at `path`, as the command's shell sees it, can be started.
+fn can_start(
+    context: &ExecutionContext<'_, impl extensions::ShellExtensions>,
+    path: &Path,
+) -> bool {
+    sys::fs::PathExt::executable(context.shell.working_dir().join(path).as_path())
+}
+
 pub(crate) fn execute_external_command(
     context: ExecutionContext<'_, impl extensions::ShellExtensions>,
     executable_path: &Path,
@@ -855,7 +863,10 @@ pub(crate) fn execute_external_command(
             .into());
         }
         // The program is allowed and about to start: the shells started before run by now.
-        context.shell.release_started();
+        // One that cannot start fails at once, and says so before they go on.
+        if can_start(&context, executable_path) {
+            context.shell.release_started();
+        }
         return match plan {
             crate::guard::GuardExecPlan::External {
                 command: cmd,
@@ -940,7 +951,9 @@ pub(crate) fn execute_external_command(
         };
     }
 
-    context.shell.release_started();
+    if can_start(&context, executable_path) {
+        context.shell.release_started();
+    }
     match context.shell.process_launcher().spawn(request) {
         Ok(child) => {
             if let Some(pid) = child.pid() {

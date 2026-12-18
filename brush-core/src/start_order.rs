@@ -177,6 +177,11 @@ impl StartOrder {
         StartGate(opened)
     }
 
+    /// Returns whether this is the order of a background job's own shell.
+    pub(crate) fn is_job(&self) -> bool {
+        self.starter.lock().is_ok_and(|starter| starter.is_some())
+    }
+
     /// In a background job that failed before it started a program: waits until its
     /// starter is where a forked child would be running again, and so would speak up.
     /// The job is on a thread that may block.

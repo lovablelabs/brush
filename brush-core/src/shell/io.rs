@@ -84,12 +84,16 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
         use crate::extensions::ErrorFormatter as _;
         let str = self.error_formatter.format_error(err, self);
 
+        // A pipeline stage speaks after the stage before it is past where it would fail.
+        self.start_order().cleared();
+
         // A background job that fails before it starts a program has no program's ID to
         // give `$!`, and says so when its shell has gone on, as a forked child does.
-        if self
-            .own_background_pid
-            .as_ref()
-            .is_some_and(jobs::BackgroundPid::settle_unused_if_pending)
+        if self.start_order().is_job()
+            && self
+                .own_background_pid
+                .as_ref()
+                .is_some_and(jobs::BackgroundPid::settle_unused_if_pending)
         {
             self.start_order().hold_back();
         }
