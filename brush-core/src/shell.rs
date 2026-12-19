@@ -801,7 +801,13 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Lets the background jobs this shell has just started run for a moment, as bash's
     /// forked children run while bash goes on. Call it when the script has ended.
     pub async fn yield_to_background_jobs(&self) {
-        self.start_order.yield_to_last_started().await;
+        let last_jobs = async {
+            self.start_order.yield_to_last_started().await;
+            // A job that has yet to start its program may still fail, and say so.
+            self.jobs.wait_for_jobs_to_start().await;
+        };
+        let limit = crate::start_order::LONGEST_LAST_YIELD;
+        let _ = tokio::time::timeout(limit, last_jobs).await;
     }
 
     /// Returns the order this shell starts other shells in.

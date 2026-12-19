@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use crate::{error, extensions, ioutils, jobs};
+use crate::{error, extensions, ioutils};
 
 impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
     /// Returns a value that can be used to write to the shell's currently configured
@@ -89,13 +89,17 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
 
         // A background job that fails before it starts a program has no program's ID to
         // give `$!`, and says so when its shell has gone on, as a forked child does.
-        let held_back = self.start_order().is_job()
-            && self
-                .own_background_pid
-                .as_ref()
-                .is_some_and(jobs::BackgroundPid::settle_unused_if_pending);
-        // Kept until the message is out, for the shell that waits for it.
-        let _spoken = held_back.then(|| self.start_order().hold_back());
+        let pending = self
+            .own_background_pid
+            .as_ref()
+            .filter(|pid| self.start_order().is_job() && !pid.has_started());
+        // The starter learns that the job will speak before the job's ID lets it go on,
+        // and the job keeps `_spoken` until the message is out.
+        let held_back = pending.and_then(|_| self.start_order().begin_hold_back());
+        if let Some(pid) = pending {
+            pid.settle_unused_if_pending();
+        }
+        let _spoken = held_back.map(crate::start_order::HeldBack::wait);
         write!(file, "{str}")?;
 
         Ok(())

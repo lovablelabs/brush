@@ -292,6 +292,11 @@ impl BackgroundPid {
         }
     }
 
+    /// Returns whether the job has started its first process, or ended.
+    pub(crate) fn has_started(&self) -> bool {
+        *self.started.borrow()
+    }
+
     /// Gives a job that has no process ID yet a number that no process has. Returns whether
     /// it had none.
     pub(crate) fn settle_unused_if_pending(&self) -> bool {

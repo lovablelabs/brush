@@ -22,7 +22,7 @@ const LONGEST_YIELD: Duration = Duration::from_millis(1);
 
 /// The longest a script that has ended waits for the jobs it started last. What they
 /// print later is lost, so this is long enough for a busy machine.
-const LONGEST_LAST_YIELD: Duration = Duration::from_millis(100);
+pub(crate) const LONGEST_LAST_YIELD: Duration = Duration::from_millis(100);
 
 /// How often a stage that waits to start a program looks whether it may.
 const CLEARANCE_POLL: Duration = Duration::from_micros(20);
@@ -52,6 +52,24 @@ impl StartGate {
 
 /// Told when a started shell is past its quick start: it ended, or started a program.
 pub(crate) struct Progress(oneshot::Sender<()>);
+
+/// A job's hold on its own error message, until its starter has gone on.
+pub(crate) struct HeldBack {
+    gate: Option<StartGate>,
+    spoken: Progress,
+}
+
+impl HeldBack {
+    /// Waits until the starter is where a forked child would be running again, and so
+    /// would speak up. Returns what the job keeps until it has spoken. The job is on a
+    /// thread that may block.
+    pub(crate) fn wait(self) -> Progress {
+        if let Some(gate) = self.gate {
+            gate.opened_blocking();
+        }
+        self.spoken
+    }
+}
 
 /// Tells the next stage of a pipeline that this one has begun.
 pub(crate) struct StageBegan(oneshot::Sender<()>);
@@ -186,13 +204,11 @@ impl StartOrder {
         self.starter.lock().is_ok_and(|starter| starter.is_some())
     }
 
-    /// In a background job that failed before it started a program: waits until its
-    /// starter is where a forked child would be running again, and so would speak up.
-    /// The job is on a thread that may block.
-    ///
-    /// Returns what the job keeps until it has spoken: a starter that yields to its jobs,
-    /// as a script does when it ends, waits for it.
-    pub(crate) fn hold_back(&self) -> Option<Progress> {
+    /// In a background job that failed before it started a program: tells its starter that
+    /// the job is about to speak, so that a starter that yields to its jobs, as a script
+    /// does when it ends, waits for it. Call it before the job gets its process ID, which
+    /// lets the starter go on.
+    pub(crate) fn begin_hold_back(&self) -> Option<HeldBack> {
         let starter = self
             .starter
             .lock()
@@ -200,17 +216,19 @@ impl StartOrder {
             .and_then(|starter| starter.clone())?;
         let (gate, opened) = oneshot::channel();
         let (spoken, has_spoken) = oneshot::channel();
-        match starter.lock() {
-            Ok(mut held) if !held.waits_for_jobs => held.shells.push(Held {
-                kind: HeldKind::Job,
-                since: Instant::now(),
-                gate,
-                progress: Some(has_spoken),
-            }),
-            _ => return None,
-        }
-        StartGate(opened).opened_blocking();
-        Some(Progress(spoken))
+        let mut held = starter.lock().ok()?;
+        // A starter that is yielding right now is where a forked child would be running.
+        let waits_for_starter = !held.waits_for_jobs;
+        held.shells.push(Held {
+            kind: HeldKind::Job,
+            since: Instant::now(),
+            gate,
+            progress: Some(has_spoken),
+        });
+        Some(HeldBack {
+            gate: waits_for_starter.then_some(StartGate(opened)),
+            spoken: Progress(spoken),
+        })
     }
 
     /// Holds back a process substitution that is about to start, as a job is: bash forks
@@ -332,12 +350,19 @@ impl StartOrder {
             .drain(..)
             .partition(|held| held.kind == HeldKind::Job);
         held.shells = stages;
-        jobs.into_iter()
+        let progress: Vec<_> = jobs
+            .into_iter()
             .filter_map(|held| {
                 let _ = held.gate.send(());
                 held.progress
             })
-            .collect()
+            .collect();
+        // With nothing to wait for, the wait is over: a job that speaks from here on holds
+        // its message back again.
+        if progress.is_empty() {
+            held.waits_for_jobs = false;
+        }
+        progress
     }
 
     /// Opens the gates of the background jobs and waits a moment for them to get past
@@ -352,14 +377,21 @@ impl StartOrder {
     }
 
     async fn yield_to_started_for(&self, limit: Duration) {
-        let progress = self.release_jobs_and_wait(true);
-        if !progress.is_empty() {
-            let _ = tokio::time::timeout(limit, async {
+        let deadline = tokio::time::Instant::now() + limit;
+        // A job may say during the wait that it is about to speak: that is waited for too.
+        loop {
+            let progress = self.release_jobs_and_wait(true);
+            if progress.is_empty() {
+                return;
+            }
+            let progressed = async {
                 for progressed in progress {
                     let _ = progressed.await;
                 }
-            })
-            .await;
+            };
+            if tokio::time::timeout_at(deadline, progressed).await.is_err() {
+                break;
+            }
         }
         if let Ok(mut held) = self.held.lock() {
             held.waits_for_jobs = false;
