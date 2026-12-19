@@ -649,7 +649,12 @@ cases:
       compgen -A signal | grep -E '^(EXIT|SIGHUP|SIGINT|SIGKILL|SIGTERM|DEBUG|ERR|RETURN)$'
 
   - name: "compgen -A variable lists names sorted"
-    known_failure: true # TODO(compgen): variable names come out in a different order on each run
     stdin: |
       zv5=1 zv3=1 zv8=1 zv1=1 zv7=1 zv2=1 zv6=1 zv4=1
       compgen -v zv
+
+  - name: "compgen -e lists the exported names that have a value, sorted"
+    stdin: |
+      export zx5=1 zx3=1 zx8=1 zx1=1
+      export zx9
+      compgen -e zx

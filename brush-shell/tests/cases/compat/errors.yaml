@@ -767,6 +767,24 @@ cases:
         fi
         echo "unterminated
 
+  - name: "A command string that ends inside a quote has the status of a failed command before"
+    ignore_stderr: true
+    args:
+      - "-c"
+      - |
+        echo "line one"
+        (exit 3)
+        echo "unterminated
+
+  - name: "A command string that ends inside a quote after a success has status 2"
+    ignore_stderr: true
+    args:
+      - "-c"
+      - |
+        false
+        echo "line two"
+        echo "unterminated
+
   - name: "An exit before a syntax error in a command string ends the shell first"
     args:
       - "-c"

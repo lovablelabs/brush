@@ -803,13 +803,15 @@ impl Spec {
                         .map(|(name, _)| name),
                     prefix,
                 ),
+                // As bash lists them: those that have a value, in order.
                 CompleteAction::Export => extend_matching(
                     c,
                     shell
                         .env()
                         .iter()
-                        .filter(|(_, var)| var.is_exported())
-                        .map(|(name, _)| name),
+                        .filter(|(_, var)| var.is_exported() && var.value().is_set())
+                        .map(|(name, _)| name)
+                        .sorted(),
                     prefix,
                 ),
                 CompleteAction::File => {
@@ -880,7 +882,8 @@ impl Spec {
                 ),
                 CompleteAction::User => extend_matching(c, users::get_all_users()?, prefix),
                 CompleteAction::Variable => {
-                    extend_matching(c, shell.env().iter().map(|(name, _)| name), prefix);
+                    let names = shell.env().iter().map(|(name, _)| name).sorted();
+                    extend_matching(c, names, prefix);
                 }
             }
         }

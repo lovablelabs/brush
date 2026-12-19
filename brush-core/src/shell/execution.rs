@@ -430,6 +430,22 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         // If parsing succeeded, run the program. As in bash, a parse error ends the shell;
         // outside POSIX mode, one in `eval`, a sourced script or a trap handler only fails
         // that command.
+        // bash ends with the status of the last command, if that failed, when the script
+        // stops inside a quote, a `` ` `` or a `${`.
+        let status_before = self.last_exit_status();
+        let keeps_failed_status = self.nested_eval_depth() == 0
+            && status_before != 0
+            && matches!(
+                &parse_result,
+                Err(brush_parser::ParseError::Tokenizing {
+                    inner: brush_parser::TokenizerError::UnterminatedSingleQuote(..)
+                        | brush_parser::TokenizerError::UnterminatedAnsiCQuote(..)
+                        | brush_parser::TokenizerError::UnterminatedDoubleQuote(..)
+                        | brush_parser::TokenizerError::UnterminatedBackquote(..)
+                        | brush_parser::TokenizerError::UnterminatedVariable,
+                    ..
+                })
+            );
         let result = match parse_result {
             Ok(prog) => prog.borrow().execute(self, params).await,
             Err(parse_err) => {
@@ -453,7 +469,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             Err(err) => {
                 let _ = self.display_error(&mut params.stderr(self), &err);
 
-                let result = err.into_result(self);
+                let mut result = err.into_result(self);
+                if keeps_failed_status {
+                    result.exit_code = status_before.into();
+                }
                 self.set_last_exit_status(result.exit_code.into());
 
                 Ok(result)

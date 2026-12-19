@@ -89,14 +89,13 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
 
         // A background job that fails before it starts a program has no program's ID to
         // give `$!`, and says so when its shell has gone on, as a forked child does.
-        if self.start_order().is_job()
+        let held_back = self.start_order().is_job()
             && self
                 .own_background_pid
                 .as_ref()
-                .is_some_and(jobs::BackgroundPid::settle_unused_if_pending)
-        {
-            self.start_order().hold_back();
-        }
+                .is_some_and(jobs::BackgroundPid::settle_unused_if_pending);
+        // Kept until the message is out, for the shell that waits for it.
+        let _spoken = held_back.then(|| self.start_order().hold_back());
         write!(file, "{str}")?;
 
         Ok(())

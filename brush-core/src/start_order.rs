@@ -189,22 +189,28 @@ impl StartOrder {
     /// In a background job that failed before it started a program: waits until its
     /// starter is where a forked child would be running again, and so would speak up.
     /// The job is on a thread that may block.
-    pub(crate) fn hold_back(&self) {
-        let starter = self.starter.lock().ok().and_then(|starter| starter.clone());
-        let Some(starter) = starter else {
-            return;
-        };
+    ///
+    /// Returns what the job keeps until it has spoken: a starter that yields to its jobs,
+    /// as a script does when it ends, waits for it.
+    pub(crate) fn hold_back(&self) -> Option<Progress> {
+        let starter = self
+            .starter
+            .lock()
+            .ok()
+            .and_then(|starter| starter.clone())?;
         let (gate, opened) = oneshot::channel();
+        let (spoken, has_spoken) = oneshot::channel();
         match starter.lock() {
             Ok(mut held) if !held.waits_for_jobs => held.shells.push(Held {
                 kind: HeldKind::Job,
                 since: Instant::now(),
                 gate,
-                progress: None,
+                progress: Some(has_spoken),
             }),
-            _ => return,
+            _ => return None,
         }
         StartGate(opened).opened_blocking();
+        Some(Progress(spoken))
     }
 
     /// Holds back a process substitution that is about to start, as a job is: bash forks

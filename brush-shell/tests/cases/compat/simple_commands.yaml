@@ -90,3 +90,18 @@ cases:
       # ...and the shell remembers it, even though it could not be run.
       hash -t only | sed "s|^$PWD/||"
       echo "Result: ${PIPESTATUS[0]}"
+
+  # bash takes `NAME=value` as an assignment only before the command's own word.
+  - name: "A word like an assignment after an empty command word is the command"
+    ignore_stderr: true
+    stdin: |
+      empty=
+      $empty zz_name=value echo ran
+      echo "status: $?"
+      echo "set: ${zz_name-no}"
+
+  - name: "A word like an assignment after an expanded command word is an argument"
+    stdin: |
+      run="echo first"
+      $run zz_name=value
+      zz_other=1 $run zz_name=value

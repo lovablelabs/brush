@@ -1870,6 +1870,9 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         let mut assignments = vec![];
         let mut args: Vec<CommandArg> = vec![];
         let mut command_takes_assignments = false;
+        // Whether the command's own word is behind us, even if it expanded to nothing:
+        // `NAME=value` after it is a word, not an assignment.
+        let mut past_command_word = false;
 
         // Words and assignments expand with the files open before this command's redirects.
         let expansion_params = params.clone();
@@ -1938,7 +1941,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     )));
                 }
                 CommandPrefixOrSuffixItem::AssignmentWord(assignment, word) => {
-                    if args.is_empty() {
+                    if args.is_empty() && !past_command_word {
                         // If we haven't yet seen any arguments, then this must be a proper
                         // scoped assignment. Add it to the list we're accumulating.
                         assignments.push(assignment);
@@ -1972,6 +1975,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     }
                 }
                 CommandPrefixOrSuffixItem::Word(arg) => {
+                    past_command_word = true;
                     last_word_end = arg.loc.as_ref().map(|loc| loc.end.byte_offset);
                     let mut next_args = expansion::full_expand_and_split_argument(
                         &mut context.shell,

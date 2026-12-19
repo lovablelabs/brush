@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::io::Write as _;
 
 use brush_core::{
-    ErrorKind, ExecutionControlFlow, ExecutionExitCode, ExecutionResult, builtins, commands,
+    ExecutionControlFlow, ExecutionExitCode, ExecutionResult, builtins, commands,
     extensions::ProcessLauncher as _,
 };
 
@@ -29,6 +29,35 @@ pub(crate) struct ExecCommand {
 
 brush_winnow_args_adapter::impl_parse_args!(ExecCommand);
 
+/// Reports that `program` could not be started, as bash does, and returns the result:
+/// status 127 for a missing file and 126 otherwise, which ends a shell that is not
+/// interactive.
+fn failed_to_start<SE: brush_core::ShellExtensions>(
+    context: &brush_core::ExecutionContext<'_, SE>,
+    program: &std::path::Path,
+    err: &std::io::Error,
+) -> Result<ExecutionResult, brush_core::Error> {
+    let missing = err.kind() == std::io::ErrorKind::NotFound;
+    let reason = if missing {
+        "No such file or directory"
+    } else if program.is_dir() {
+        "Is a directory"
+    } else {
+        "Permission denied"
+    };
+    writeln!(
+        context.stderr(),
+        "{}{}: {reason}",
+        context.error_prolog(),
+        program.display()
+    )?;
+    let mut result = ExecutionResult::new(if missing { 127 } else { 126 });
+    if !context.shell.options().interactive {
+        result.next_control_flow = ExecutionControlFlow::ExitShell;
+    }
+    Ok(result)
+}
+
 impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
     type Error = brush_core::Error;
 
@@ -51,8 +80,13 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
         // unsafe, since it would also replace the *parent* shell instance. We instead
         // delegate to the `command` builtin to perform the execution, with an expectation
         // of returning.
-        if context.shell.is_subshell() {
-            if self.empty_environment || self.exec_as_login || self.name_for_argv0.is_some() {
+        let has_options =
+            self.empty_environment || self.exec_as_login || self.name_for_argv0.is_some();
+        // With a guard the program is started and waited for below, which leaves the
+        // parent shell alone. Without one, the options are not supported in a subshell.
+        let starts_program = has_options && context.shell.execution_guard().is_some();
+        if context.shell.is_subshell() && !starts_program {
+            if has_options {
                 return brush_core::error::unimp("exec with options in subshell not yet supported");
             }
 
@@ -141,13 +175,14 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
                     ) {
                         Ok(c) => c,
                         Err(err) => {
-                            let code = if err.kind() == std::io::ErrorKind::NotFound {
-                                127
-                            } else {
-                                126
-                            };
-                            guard.record_exec_completed(trace_seq, code, 0, None);
-                            return Err(ErrorKind::from(err).into());
+                            let failed = failed_to_start(&context, &program, &err)?;
+                            guard.record_exec_completed(
+                                trace_seq,
+                                u8::from(failed.exit_code),
+                                0,
+                                None,
+                            );
+                            return Ok(failed);
                         }
                     };
                     if let Some(pgid) = child.pgid() {
@@ -246,11 +281,6 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
         }
 
         let exec_error = context.shell.process_launcher().exec(request);
-
-        if exec_error.kind() == std::io::ErrorKind::NotFound {
-            Ok(ExecutionExitCode::NotFound.into())
-        } else {
-            Err(ErrorKind::from(exec_error).into())
-        }
+        failed_to_start(&context, &program, &exec_error)
     }
 }
