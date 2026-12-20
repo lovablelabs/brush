@@ -106,7 +106,15 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for CdCommand {
                 return error::unimp("cd -e");
             }
 
-            target_dir = context.shell.absolute_path(target_dir).canonicalize()?;
+            let given = context.shell.absolute_path(target_dir);
+            // A directory behind a link into another mount namespace has no path of its
+            // own here: the link's text names a different directory, or none.
+            target_dir = match given.canonicalize() {
+                Ok(physical) if same_directory(&physical, &given) => physical,
+                Ok(_) => given,
+                Err(_) if given.is_dir() => given,
+                Err(err) => return Err(err.into()),
+            };
         }
 
         context.shell.set_working_dir(&target_dir)?;
@@ -157,4 +165,18 @@ fn find_in_cdpath(
         }
     }
     None
+}
+
+#[cfg(unix)]
+pub(crate) fn same_directory(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn same_directory(_: &std::path::Path, _: &std::path::Path) -> bool {
+    true
 }

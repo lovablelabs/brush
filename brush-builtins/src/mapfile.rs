@@ -176,7 +176,8 @@ impl MapFileCommand {
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         tokio::task::yield_now().await;
                     }
-                    Err(e) => return Err(e.into()),
+                    // bash ends the input at a read that fails, such as of a directory.
+                    Err(_) => break,
                 }
             }
 

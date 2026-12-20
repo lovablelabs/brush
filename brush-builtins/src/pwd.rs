@@ -37,7 +37,13 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PwdCommand {
                 .do_not_resolve_symlinks_when_changing_dir;
 
         if should_canonicalize {
-            cwd = cwd.canonicalize()?.into();
+            // As for `cd -P`: a directory in another mount namespace keeps the path given.
+            match cwd.canonicalize() {
+                Ok(physical) if crate::cd::same_directory(&physical, &cwd) => cwd = physical.into(),
+                Ok(_) => {}
+                Err(_) if cwd.is_dir() => {}
+                Err(err) => return Err(err.into()),
+            }
         }
 
         writeln!(context.stdout(), "{}", cwd.to_string_lossy())?;

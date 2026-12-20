@@ -39,6 +39,17 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             }
         }
 
+        // The shell keeps its directory as a path, so nothing else refuses one that the
+        // user may not search, as `chdir` would.
+        #[cfg(unix)]
+        if nix::unistd::access(&abs_path, nix::unistd::AccessFlags::X_OK).is_err() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{}: Permission denied", target_dir.as_ref().display()),
+            )
+            .into());
+        }
+
         // Normalize the path (but don't canonicalize it).
         let cleaned_path = abs_path.normalize();
 
@@ -436,8 +447,16 @@ fn shell_fd_path_to_fd(path: &Path) -> Option<ShellFd> {
         _ => {}
     }
 
+    // The shell's own descriptors, also as `/proc` names them: the process's may differ.
+    let own_pid_fds = std::format!("/proc/{}/fd", std::process::id());
+    let fd_dirs = [
+        "/dev/fd",
+        "/proc/self/fd",
+        "/proc/thread-self/fd",
+        own_pid_fds.as_str(),
+    ];
     if let Some(parent) = path.parent()
-        && parent == Path::new("/dev/fd")
+        && fd_dirs.iter().any(|dir| parent == Path::new(dir))
         && let Some(filename) = path.file_name()
     {
         filename.to_string_lossy().parse::<ShellFd>().ok()

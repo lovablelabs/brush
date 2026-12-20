@@ -398,3 +398,20 @@ cases:
       echo text > ""
       echo "empty: $?"
       ls
+
+  - name: "A file that does not open fails $(< file), not the script"
+    ignore_stderr: true
+    stdin: |
+      echo "got:$(< missing)"; echo "rc=$?"
+      x=$(< missing); echo "rc=$? [$x]"
+      mkdir d; x=$(< d); echo "rc=$? [$x]"
+      echo after
+
+  - name: "A redirect to /proc/self/fd names the shell's own descriptor"
+    incompatible_platforms: ["macos"] # no /proc
+    stdin: |
+      echo first
+      echo second > /proc/self/fd/1
+      echo third > /proc/$$/fd/1
+      exec 5> out; echo fifth > /proc/self/fd/5; exec 5>&-; cat out
+      echo last

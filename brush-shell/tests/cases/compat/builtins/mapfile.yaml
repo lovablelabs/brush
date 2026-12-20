@@ -305,3 +305,8 @@ cases:
     stdin: |
       mapfile -t -d -- arr <<< 'a--b'; declare -p arr
       mapfile -t -s -0 arr <<< $'a\nb'; declare -p arr
+
+  - name: "mapfile from a directory reads nothing and succeeds"
+    stdin: |
+      mkdir d
+      mapfile -t arr < d; echo "rc=$? n=${#arr[@]}"

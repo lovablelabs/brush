@@ -76,6 +76,27 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
             return Ok(ExecutionResult::success());
         }
 
+        // bash tries a name it finds no program for as a path, and names a directory there.
+        if context
+            .shell
+            .resolve_external_command(&self.args[0])
+            .is_none()
+            && context.shell.absolute_path(&self.args[0]).is_dir()
+        {
+            writeln!(
+                context.stderr(),
+                "{}{}: {}: cannot execute: Is a directory",
+                context.error_prolog(),
+                context.command_name,
+                self.args[0]
+            )?;
+            let mut result = ExecutionResult::from(ExecutionExitCode::CannotExecute);
+            if context.shell.is_subshell() || !context.shell.options().interactive {
+                result.next_control_flow = ExecutionControlFlow::ExitShell;
+            }
+            return Ok(result);
+        }
+
         // If we know we're already running in a subshell, then `exec`ing is actually
         // unsafe, since it would also replace the *parent* shell instance. We instead
         // delegate to the `command` builtin to perform the execution, with an expectation

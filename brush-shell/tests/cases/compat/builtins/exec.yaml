@@ -130,3 +130,10 @@ cases:
   - name: "exec rejects an unknown option with status 2"
     stdin: |
       (exec -x echo hi) 2>/dev/null; echo "rc=$?"
+
+  - name: "exec of a directory that is no command cannot execute"
+    ignore_stderr: true
+    stdin: |
+      mkdir d
+      (exec d x); echo "rc=$?"
+      (exec nothing-here x); echo "rc=$?"

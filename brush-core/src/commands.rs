@@ -1220,8 +1220,18 @@ async fn run_substitution_command(
     // If we failed to parse, then we'll fall below and handle it there.
     if let Ok(program) = &parse_result {
         if let Some(redir) = try_unwrap_bare_input_redir_program(program) {
-            interp::setup_redirect(&mut shell, &mut params, redir).await?;
-            std::io::copy(&mut params.stdin(&shell), &mut params.stdout(&shell))?;
+            // A file that does not open fails the substitution, as it fails a command.
+            if let Err(e) = interp::setup_redirect(&mut shell, &mut params, redir).await {
+                let status = match e.kind() {
+                    error::ErrorKind::PolicyAborted(_) => return Err(e),
+                    error::ErrorKind::PolicyDenied(_) => ExecutionResult::new(126),
+                    _ => ExecutionResult::general_error(),
+                };
+                let _ = shell.display_error(&mut params.stderr(&shell), &e);
+                return Ok(status);
+            }
+            // bash gives nothing, and no error, for a file it opens and cannot read.
+            let _ = std::io::copy(&mut params.stdin(&shell), &mut params.stdout(&shell));
             return Ok(ExecutionResult::new(0));
         }
     }

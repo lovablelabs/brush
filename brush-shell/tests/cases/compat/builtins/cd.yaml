@@ -222,3 +222,11 @@ cases:
     incompatible_platforms: ["macos"] # no /dev/full
     stdin: |
       { cd --help >/dev/full; echo "rc=$?"; } 2>&1
+
+  - name: "cd into a directory that may not be searched fails"
+    ignore_stderr: true
+    stdin: |
+      mkdir locked; chmod 600 locked
+      if [ "$(id -u)" != 0 ]; then cd locked; echo "rc=$?"; else echo "rc=1"; fi
+      basename -- "$PWD" | grep -c locked
+      chmod 700 locked
