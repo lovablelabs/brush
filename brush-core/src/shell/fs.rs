@@ -2,8 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use normalize_path::NormalizePath as _;
-
 use crate::{
     ExecutionParameters, ShellFd,
     env::{EnvironmentLookup, EnvironmentScope},
@@ -21,7 +19,23 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     pub fn set_working_dir(&mut self, target_dir: impl AsRef<Path>) -> Result<(), error::Error> {
         let abs_path = self.absolute_path(target_dir.as_ref());
 
-        match std::fs::metadata(&abs_path) {
+        // As `cd -L` in bash: read `..` as text first, so that `link/..` is the folder the
+        // link is in. If that names no directory, let the system read the path, where
+        // `link/..` is the parent of the folder the link leads to, and take that directory
+        // by its real path. Keeping the text there would leave the shell in a directory
+        // that does not exist.
+        let logical = logical_path_of(&abs_path);
+        let logical_metadata = logical.as_deref().map(std::fs::metadata);
+        let (cleaned_path, metadata) = match (logical, logical_metadata) {
+            (Some(logical), Some(Ok(m))) if m.is_dir() => (logical, Ok(m)),
+            (Some(logical), Some(other)) if logical == abs_path => (logical, other),
+            _ => {
+                let metadata = std::fs::metadata(&abs_path);
+                (physical_path_of(&abs_path), metadata)
+            }
+        };
+
+        match metadata {
             Ok(m) => {
                 if !m.is_dir() {
                     return Err(error::ErrorKind::NotADirectory(abs_path).into());
@@ -42,16 +56,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         // The shell keeps its directory as a path, so nothing else refuses one that the
         // user may not search, as `chdir` would.
         #[cfg(unix)]
-        if nix::unistd::access(&abs_path, nix::unistd::AccessFlags::X_OK).is_err() {
+        if nix::unistd::access(&cleaned_path, nix::unistd::AccessFlags::X_OK).is_err() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 format!("{}: Permission denied", target_dir.as_ref().display()),
             )
             .into());
         }
-
-        // Normalize the path (but don't canonicalize it).
-        let cleaned_path = abs_path.normalize();
 
         let pwd = cleaned_path.to_string_lossy().to_string();
 
@@ -462,5 +473,77 @@ fn shell_fd_path_to_fd(path: &Path) -> Option<ShellFd> {
         filename.to_string_lossy().parse::<ShellFd>().ok()
     } else {
         None
+    }
+}
+
+/// `path` with each `..` taken as text, as `cd -L` reads it: the component before it goes,
+/// whatever a link there leads to. `None` when a `..` steps out of something that is not a
+/// directory, which bash checks before it drops the component: `dir/missing/..` is not `dir`.
+fn logical_path_of(path: &Path) -> Option<PathBuf> {
+    let mut logical = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !logical.is_dir() {
+                    return None;
+                }
+                logical.pop();
+            }
+            other => logical.push(other),
+        }
+    }
+    Some(logical)
+}
+
+/// The real path of the directory at `path`, or `path` as it stands when the system gives no
+/// path that leads to the same directory, as for one behind a link into another mount
+/// namespace.
+fn physical_path_of(path: &Path) -> PathBuf {
+    use crate::sys::fs::PathExt as _;
+
+    match path.canonicalize() {
+        Ok(physical)
+            if physical
+                .get_device_and_inode()
+                .ok()
+                .zip(path.get_device_and_inode().ok())
+                .is_some_and(|(found, given)| found == given) =>
+        {
+            physical
+        }
+        _ => path.to_owned(),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// `..` drops the component before it as text, link or not, but only when that component
+    /// is a directory; and a directory reached through a link has its real path.
+    #[test]
+    fn dot_dot_is_text_after_a_directory_and_nothing_after_anything_else() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        std::fs::create_dir_all(root.join("plain"))?;
+        std::fs::create_dir_all(root.join("nest"))?;
+        std::os::unix::fs::symlink("../plain", root.join("nest/in"))?;
+        std::fs::write(root.join("nest/file"), "")?;
+
+        assert_eq!(
+            logical_path_of(&root.join("nest/in/../x")),
+            Some(root.join("nest/x"))
+        );
+        assert_eq!(
+            logical_path_of(&root.join("nest/./in/")),
+            Some(root.join("nest/in"))
+        );
+        assert_eq!(logical_path_of(&root.join("nest/missing/..")), None);
+        assert_eq!(logical_path_of(&root.join("nest/file/..")), None);
+
+        assert_eq!(physical_path_of(&root.join("nest/in/..")), root);
+        assert_eq!(physical_path_of(&root.join("nest/in")), root.join("plain"));
+        Ok(())
     }
 }
