@@ -3090,15 +3090,43 @@ fn setup_open_file_with_contents(contents: &str) -> Result<OpenFile, error::Erro
     {
         use std::os::fd::AsFd as _;
 
-        let len = i32::try_from(bytes.len())
-            .map_err(|_err| error::Error::from(error::ErrorKind::TooMuchData))?;
-        nix::fcntl::fcntl(reader.as_fd(), nix::fcntl::FcntlArg::F_SETPIPE_SZ(len))?;
+        // Best effort: ask for a pipe that holds everything. The kernel refuses a size over its
+        // limit, and any growth once the user holds too much pipe memory; a new pipe is then
+        // two pages.
+        if let Ok(len) = i32::try_from(bytes.len()) {
+            let _ = nix::fcntl::fcntl(reader.as_fd(), nix::fcntl::FcntlArg::F_SETPIPE_SZ(len));
+        }
+        let capacity = nix::fcntl::fcntl(reader.as_fd(), nix::fcntl::FcntlArg::F_GETPIPE_SZ)
+            .ok()
+            .and_then(|size| usize::try_from(size).ok())
+            .unwrap_or(0);
+        // Writing more than the pipe holds would block: nothing reads it yet.
+        if bytes.len() > capacity {
+            return setup_unlinked_file_with_contents(bytes);
+        }
     }
 
     writer.write_all(bytes)?;
     drop(writer);
 
     Ok(reader.into())
+}
+
+/// A file with no name that holds `bytes`, open at its start: what bash gives a command for a
+/// here-document its pipe cannot hold.
+// ast-grep-ignore: platform-cfg-outside-sys
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn setup_unlinked_file_with_contents(bytes: &[u8]) -> Result<OpenFile, error::Error> {
+    use std::io::Seek as _;
+
+    // In memory, so it needs no writable directory.
+    let fd =
+        nix::sys::memfd::memfd_create(c"here-document", nix::sys::memfd::MFdFlags::MFD_CLOEXEC)?;
+    let mut file = std::fs::File::from(fd);
+    file.write_all(bytes)?;
+    file.rewind()?;
+
+    Ok(OpenFile::File(std::sync::Arc::new(file)))
 }
 
 // Sizes depend on the platform's types, so they're only checked where they were measured.
@@ -3171,6 +3199,33 @@ mod tests {
                 "{name}'s future takes {size} bytes; the limit is {limit}"
             );
         }
+
+        Ok(())
+    }
+
+    /// A here-document reaches its command whole whatever its size. The pipe holds a small one;
+    /// one the pipe cannot hold must not fail or block, with or without the right to grow it.
+    #[test]
+    fn text_given_as_input_is_whole_at_any_size() -> anyhow::Result<()> {
+        use std::io::Read as _;
+
+        // The last is over the kernel's largest pipe for a user without privileges.
+        for size in [0, 5, 70_000, 3 << 20] {
+            let contents: String = "0123456789".chars().cycle().take(size).collect();
+            let mut file = setup_open_file_with_contents(&contents)?;
+            let mut read = String::new();
+            file.read_to_string(&mut read)?;
+            assert!(
+                read == contents,
+                "{size} bytes went in, {} came out",
+                read.len()
+            );
+        }
+
+        let mut file = setup_unlinked_file_with_contents(b"from a file\n")?;
+        let mut read = String::new();
+        file.read_to_string(&mut read)?;
+        assert_eq!(read, "from a file\n");
 
         Ok(())
     }
