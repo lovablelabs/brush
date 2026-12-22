@@ -105,16 +105,23 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         std::mem::replace(&mut self.working_dir, path)
     }
 
-    /// Returns a path that leads to the shell's current working directory now: its own path,
-    /// or, once that names no directory, the one the shell holds open. As in bash, programs
-    /// start in a directory that was removed or renamed after the shell went there.
+    /// Returns a path that leads to the shell's current working directory now: its own path
+    /// while that names a directory; once the directory was renamed, its new path; and once it
+    /// was removed, the one the shell holds open. As in bash, programs start there. Otherwise,
+    /// as when no path to it may be walked, the shell's own path: the use of that then fails.
     pub(crate) fn reachable_working_dir(&self) -> std::borrow::Cow<'_, Path> {
         #[cfg(target_os = "linux")]
         if let Some(handle) = &self.working_dir_handle
             && !self.working_dir.is_dir()
         {
-            use std::os::fd::AsRawFd;
-            return PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd())).into();
+            use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+            let held = PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()));
+            if handle.metadata().is_ok_and(|meta| meta.nlink() == 0) {
+                return held.into();
+            }
+            if let Ok(path) = held.canonicalize() {
+                return path.into();
+            }
         }
         self.working_dir.as_path().into()
     }
