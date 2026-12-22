@@ -115,10 +115,6 @@ pub trait ShellState {
     /// Returns the shell's current working directory.
     fn working_dir(&self) -> &Path;
 
-    /// Returns a mutable reference to the shell's current working directory.
-    /// This is only accessible within the crate.
-    fn working_dir_mut(&mut self) -> &mut PathBuf;
-
     /// Returns the product display name for this shell.
     fn product_display_str(&self) -> Option<&str>;
 }

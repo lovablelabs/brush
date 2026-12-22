@@ -27,11 +27,7 @@ cases:
       echo "Result: $?"
 
   - name: "Simple command with non-existent cwd"
-    # N.B. We intentionally fail here because there's no safe way to pick an
-    # alternate working directory that we are okay with. To our knowledge,
-    # there's no easy way to hold onto the current working directory past
-    # its deletion.
-    known_failure: true
+    incompatible_platforms: ["macos"] # reaches the directory through /proc
     stdin: |
       mkdir test-dir
       cd test-dir

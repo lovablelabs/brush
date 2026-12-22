@@ -17,7 +17,19 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ///
     /// * `target_dir` - The path to set as the working directory.
     pub fn set_working_dir(&mut self, target_dir: impl AsRef<Path>) -> Result<(), error::Error> {
-        let abs_path = self.absolute_path(target_dir.as_ref());
+        let target = target_dir.as_ref();
+        let abs_path = if target.is_relative() && !self.working_dir().is_dir() {
+            let as_text = path_from_missing_directory(self.working_dir(), target);
+            // The directory itself may still be there, under another name.
+            let from_handle = || self.reachable_working_dir().join(target).canonicalize();
+            if as_text.is_dir() {
+                as_text
+            } else {
+                from_handle().unwrap_or(as_text)
+            }
+        } else {
+            self.absolute_path(target)
+        };
 
         // As `cd -L` in bash: read `..` as text first, so that `link/..` is the folder the
         // link is in. If that names no directory, let the system read the path, where
@@ -73,7 +85,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             EnvironmentLookup::Anywhere,
             EnvironmentScope::Global,
         )?;
-        let oldpwd = std::mem::replace(self.working_dir_mut(), cleaned_path);
+        let oldpwd = self.replace_working_dir(cleaned_path);
 
         self.env.update_or_add(
             "OLDPWD",
@@ -84,6 +96,27 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         )?;
 
         Ok(())
+    }
+
+    /// Sets the path of the shell's current working directory, a directory, and holds it open.
+    /// Returns the path before.
+    pub(crate) fn replace_working_dir(&mut self, path: PathBuf) -> PathBuf {
+        self.working_dir_handle = open_directory(&path);
+        std::mem::replace(&mut self.working_dir, path)
+    }
+
+    /// Returns a path that leads to the shell's current working directory now: its own path,
+    /// or, once that names no directory, the one the shell holds open. As in bash, programs
+    /// start in a directory that was removed or renamed after the shell went there.
+    pub(crate) fn reachable_working_dir(&self) -> std::borrow::Cow<'_, Path> {
+        #[cfg(target_os = "linux")]
+        if let Some(handle) = &self.working_dir_handle
+            && !self.working_dir.is_dir()
+        {
+            use std::os::fd::AsRawFd;
+            return PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd())).into();
+        }
+        self.working_dir.as_path().into()
     }
 
     /// Tilde-shortens the given string, replacing the user's home directory with a tilde.
@@ -286,7 +319,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         if let Some(guard) = self.execution_guard() {
             let file = guard
                 .open_redirect(
-                    self.working_dir(),
+                    &self.reachable_working_dir(),
                     path.as_ref(),
                     crate::guard::GuardRedirectMode::Read,
                     0,
@@ -311,7 +344,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             return result;
         }
 
-        let path_to_open = self.absolute_path(path.as_ref());
+        let path = path.as_ref();
+        let path_to_open = if path.is_relative() && !path.as_os_str().is_empty() {
+            self.reachable_working_dir().join(path)
+        } else {
+            path.to_owned()
+        };
 
         // See if this is a reference to a file descriptor. These paths should
         // reflect the shell's current execution fds, which can differ from the
@@ -366,7 +404,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             }
             let file = guard
                 .open_redirect(
-                    self.working_dir(),
+                    &self.reachable_working_dir(),
                     path_ref,
                     mode,
                     fd,
@@ -417,7 +455,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             }
             let file = guard
                 .open_source_file(
-                    self.working_dir(),
+                    &self.reachable_working_dir(),
                     path_ref,
                     self.depth() as u32,
                     self.nested_eval_depth() > 0,
@@ -447,6 +485,48 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
     pub(crate) const fn persistent_open_files(&self) -> &openfiles::OpenFiles {
         &self.open_files
+    }
+}
+
+/// Opens the given directory for no more than to reach it later, if the platform can.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(clippy::missing_const_for_fn, reason = "opens on Linux only")
+)]
+pub(super) fn open_directory(path: &Path) -> Option<std::sync::Arc<std::fs::File>> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = nix::fcntl::OFlag::O_PATH | nix::fcntl::OFlag::O_DIRECTORY;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits())
+            .open(path)
+            .ok()
+            .map(std::sync::Arc::new)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// The path that `target` names from `dir`, a directory that is gone: as in bash, each leading
+/// `..` drops a component of `dir` as text, as no directory is there to ask for its parent.
+fn path_from_missing_directory(dir: &Path, target: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut base = dir.to_path_buf();
+    let mut rest = target.components();
+    loop {
+        let ahead = rest.clone();
+        match rest.next() {
+            Some(Component::ParentDir) => {
+                base.pop();
+            }
+            Some(Component::CurDir) => {}
+            _ => return base.join(ahead.as_path()),
+        }
     }
 }
 
@@ -519,6 +599,16 @@ fn physical_path_of(path: &Path) -> PathBuf {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leading_dot_dot_is_text_when_the_directory_is_gone() {
+        let from =
+            |target: &str| path_from_missing_directory(Path::new("/x/gone"), Path::new(target));
+        assert_eq!(from(".."), Path::new("/x"));
+        assert_eq!(from("./../../y"), Path::new("/y"));
+        assert_eq!(from("../gone"), Path::new("/x/gone"));
+        assert_eq!(from("sub/.."), Path::new("/x/gone/sub/.."));
+    }
 
     /// `..` drops the component before it as text, link or not, but only when that component
     /// is a directory; and a directory reached through a link has its real path.

@@ -263,7 +263,7 @@ pub fn compose_launch_request<S: AsRef<str>, SE: extensions::ShellExtensions>(
                 compose_env(context.shell, Some(&program.to_string_lossy()))
             }
         },
-        working_dir: context.shell.working_dir().to_owned(),
+        working_dir: context.shell.reachable_working_dir().into_owned(),
         open_files: context.iter_fds().into(),
         process_group: processes::ProcessGroup::Inherit,
         kill_on_drop: context.shell.options().kill_external_commands_on_drop,
@@ -996,7 +996,7 @@ fn spawn_error(
         .into();
     }
     if spawn_err.kind() == std::io::ErrorKind::NotFound {
-        if !context.shell.working_dir().exists() {
+        if !context.shell.reachable_working_dir().exists() {
             error::ErrorKind::WorkingDirMissing(context.shell.working_dir().to_owned()).into()
         } else {
             error::ErrorKind::CommandNotFound(context.command_name).into()

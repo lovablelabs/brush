@@ -82,6 +82,10 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// The current working directory.
     working_dir: PathBuf,
 
+    /// The current working directory, held open, for when its path stops naming it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    working_dir_handle: Option<std::sync::Arc<std::fs::File>>,
+
     /// The shell environment, containing shell variables.
     env: ShellEnvironment,
 
@@ -233,6 +237,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             traps: self.traps.for_subshell(),
             open_files: self.open_files.clone(),
             working_dir: self.working_dir.clone(),
+            working_dir_handle: self.working_dir_handle.clone(),
             env: self.env.clone(),
             funcs: self.funcs.clone(),
             options: self.options.clone(),
@@ -308,6 +313,8 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         // Compute runtime options before moving fields out of `options`.
         let runtime_options = RuntimeOptions::defaults_from(&options);
 
+        let working_dir = options.working_dir.map_or_else(std::env::current_dir, Ok)?;
+
         // Instantiate the shell with some defaults.
         let mut shell = Self {
             error_formatter: options.error_formatter,
@@ -320,7 +327,8 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             args: options.shell_args.unwrap_or_default(),
             version: options.shell_version,
             product_display_str: options.shell_product_display_str,
-            working_dir: options.working_dir.map_or_else(std::env::current_dir, Ok)?,
+            working_dir_handle: fs::open_directory(&working_dir),
+            working_dir,
             builtins: options.builtins,
             parser_impl: options.parser,
             key_bindings: options.key_bindings,
@@ -765,12 +773,6 @@ impl<SE: extensions::ShellExtensions> ShellState for Shell<SE> {
     /// Returns the shell's current working directory.
     pub fn working_dir(&self) -> &Path {
         &self.working_dir
-    }
-
-    /// Returns a mutable reference to the shell's current working directory.
-    /// This is only accessible within the crate.
-    pub(crate) fn working_dir_mut(&mut self) -> &mut PathBuf {
-        &mut self.working_dir
     }
 
     /// Returns the product display name for this shell.

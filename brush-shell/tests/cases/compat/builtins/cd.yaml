@@ -171,7 +171,6 @@ cases:
       env | grep -o "^OLDPWD="
 
   - name: "cd .. from a deleted directory"
-    known_failure: true # TODO(cd): `cd ..` fails from a working directory that's been deleted
     stdin: |
       start=$PWD
       mkdir gone
@@ -230,3 +229,25 @@ cases:
       if [ "$(id -u)" != 0 ]; then cd locked; echo "rc=$?"; else echo "rc=1"; fi
       basename -- "$PWD" | grep -c locked
       chmod 700 locked
+
+  - name: "Commands run in a directory that was removed after cd"
+    incompatible_platforms: ["macos"] # reaches the directory through /proc
+    ignore_stderr: true
+    stdin: |
+      mkdir -p a/b; echo hi > a/f; root=$PWD
+      cd a/b; rmdir ../b
+      ls "$root/a"; cat "$root/a/f" | cat; echo $(cat "$root/a/f")
+      (cat "$root/a/f"); echo x > y; echo "rc=$?"
+      nosuchprogram; echo "rc=$?"
+      cd ../b; echo "rc=$?"
+      cd ..; echo "rc=$?"; ls; basename -- "$PWD"
+
+  - name: "Commands and redirections work in a directory that was renamed after cd"
+    incompatible_platforms: ["macos"] # reaches the directory through /proc
+    ignore_stderr: true
+    stdin: |
+      mkdir -p a/b/sub
+      cd a/b; mv ../b ../c
+      echo y > z; cat z; ls; ls ..; basename -- "$PWD"
+      echo 'echo sourced' > s.sh; . ./s.sh
+      cd sub; echo "rc=$?"; basename -- "$PWD"; basename -- "$(dirname -- "$PWD")"
