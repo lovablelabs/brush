@@ -237,18 +237,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
                     cwd,
                     env,
                 } => {
-                    use std::io::{Read, Write};
+                    use std::io::Write;
                     let started = std::time::Instant::now();
-                    let mut stdin_bytes = Vec::new();
-                    if let Some(mut stdin_file) =
-                        context.try_fd(brush_core::openfiles::OpenFiles::STDIN_FD)
-                    {
-                        if !stdin_file.is_terminal() {
-                            let _ = stdin_file.read_to_end(&mut stdin_bytes);
-                        }
-                    }
+                    let stdio = [0, 1, 2].map(|fd| context.try_fd(fd));
                     let job = context.shell.background_job();
-                    match guard.run_nested_shell(&argv, &cwd, &env, stdin_bytes, job) {
+                    match guard.run_nested_shell(&argv, &cwd, &env, stdio, job) {
                         Ok(nested) => {
                             let duration_us =
                                 u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);

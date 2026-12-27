@@ -71,6 +71,13 @@ pub trait ExecutionGuard: Send + Sync {
     /// Returns true once a `DenyAbort` has latched this shell invocation.
     fn is_aborted(&self) -> bool;
 
+    /// Wait for readable input, respecting cancellation and the builtin's deadline.
+    fn wait_for_input(
+        &self,
+        input: &crate::openfiles::OpenFile,
+        deadline: Option<std::time::Instant>,
+    ) -> std::io::Result<()>;
+
     /// Returns true if the host latched the abort, for example on a signal or a timeout,
     /// and no policy decision did.
     fn is_aborted_by_host(&self) -> bool {
@@ -173,7 +180,7 @@ pub trait ExecutionGuard: Send + Sync {
         argv: &[String],
         cwd: &Path,
         env: &BTreeMap<String, String>,
-        stdin_bytes: Vec<u8>,
+        stdio: [Option<crate::openfiles::OpenFile>; 3],
         job: Option<crate::jobs::BackgroundPid>,
     ) -> Result<NestedShellOutcome, GuardError>;
 
