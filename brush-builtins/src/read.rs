@@ -143,7 +143,12 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ReadCommand {
 
         // Perform the read operation (potentially with timeout).
         let read_result = self
-            .read_line(input_stream, context.stderr(), timeout)
+            .read_line(
+                input_stream,
+                context.stderr(),
+                timeout,
+                context.shell.execution_guard().cloned(),
+            )
             .await?;
 
         // Determine whether to skip IFS splitting (for -N option).
@@ -356,6 +361,7 @@ impl InputReader {
                 1,
                 PolledInput {
                     input,
+                    guard: None,
                     // A deadline too far off to represent is no deadline at all.
                     deadline: timeout.and_then(|t| Instant::now().checked_add(t)),
                     unread: VecDeque::new(),
@@ -424,6 +430,7 @@ impl InputReader {
 /// never consumes more of the descriptor than it asked for -- whatever runs next may
 /// want the rest.
 struct PolledInput {
+    guard: Option<std::sync::Arc<dyn brush_core::guard::ExecutionGuard>>,
     /// The input source.
     input: brush_core::openfiles::OpenFile,
     /// Optional deadline for timeout.
@@ -437,7 +444,9 @@ impl Read for PolledInput {
         if !self.unread.is_empty() {
             return self.unread.read(buf);
         }
-        if let Some(deadline) = self.deadline {
+        if let Some(guard) = &self.guard {
+            guard.wait_for_input(&self.input, self.deadline)?;
+        } else if let Some(deadline) = self.deadline {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero()
                 || !brush_core::sys::poll::poll_for_input(&self.input, remaining)?
@@ -591,6 +600,7 @@ impl ReadCommand {
         input_file: brush_core::openfiles::OpenFile,
         mut stderr_file: impl std::io::Write,
         timeout: Option<Duration>,
+        guard: Option<std::sync::Arc<dyn brush_core::guard::ExecutionGuard>>,
     ) -> Result<ReadResult, brush_core::Error> {
         let term_mode = self.setup_terminal_settings(&input_file)?;
 
@@ -621,6 +631,7 @@ impl ReadCommand {
 
         // Create the input reader.
         let mut reader = InputReader::new(input_file, timeout, term_mode);
+        reader.input.get_mut().guard = guard;
 
         // Handle -t 0 special case: just check if input is available without reading.
         if timeout == Some(Duration::ZERO) {

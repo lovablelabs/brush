@@ -907,16 +907,11 @@ pub(crate) fn execute_external_command(
                 cwd,
                 env,
             } => {
-                use std::io::{Read, Write};
+                use std::io::Write;
                 let started = std::time::Instant::now();
-                let mut stdin_bytes = Vec::new();
-                if let Some(mut stdin_file) = context.try_fd(openfiles::OpenFiles::STDIN_FD) {
-                    if !stdin_file.is_terminal() {
-                        let _ = stdin_file.read_to_end(&mut stdin_bytes);
-                    }
-                }
+                let stdio = [0, 1, 2].map(|fd| context.try_fd(fd));
                 let job = context.shell.background_job();
-                let ran = guard.run_nested_shell(&argv, &cwd, &env, stdin_bytes, job);
+                let ran = guard.run_nested_shell(&argv, &cwd, &env, stdio, job);
                 // The job's signals are this shell's again.
                 context.shell.sync_background_job_traps();
                 match ran {
